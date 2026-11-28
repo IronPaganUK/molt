@@ -142,11 +142,51 @@ fn install_fonts(ctx: &egui::Context) {
     ctx.set_fonts(fonts);
 }
 
-/// A filled call-to-action button in `color` with white text.
-pub fn primary(text: impl Into<String>, color: Color32) -> egui::Button<'static> {
-    egui::Button::new(RichText::new(text).font(semibold(14.0)).color(Color32::WHITE))
-        .fill(color)
-        .min_size(Vec2::new(96.0, 30.0))
+/// A filled call-to-action button in `color` with white text. It lightens on
+/// hover and darkens while pressed, so clicks are visible.
+pub fn primary(text: impl Into<String>, color: Color32) -> Primary {
+    Primary { text: text.into(), color, min_size: Vec2::new(96.0, 30.0) }
+}
+
+pub struct Primary {
+    text: String,
+    color: Color32,
+    min_size: Vec2,
+}
+
+impl Primary {
+    pub fn min_size(mut self, size: Vec2) -> Self {
+        self.min_size = size;
+        self
+    }
+}
+
+impl egui::Widget for Primary {
+    fn ui(self, ui: &mut egui::Ui) -> egui::Response {
+        ui.scope(|ui| {
+            let w = &mut ui.visuals_mut().widgets;
+            for (state, fill) in [
+                (&mut w.inactive, self.color),
+                (&mut w.hovered, shade(self.color, 1.12)),
+                (&mut w.active, shade(self.color, 0.80)),
+            ] {
+                state.weak_bg_fill = fill;
+                state.bg_stroke = Stroke::NONE;
+            }
+            ui.add(
+                egui::Button::new(
+                    RichText::new(self.text).font(semibold(14.0)).color(Color32::WHITE),
+                )
+                .min_size(self.min_size),
+            )
+        })
+        .inner
+    }
+}
+
+fn shade(c: Color32, f: f32) -> Color32 {
+    let s = |v: u8| (v as f32 * f).round().clamp(0.0, 255.0) as u8;
+    Color32::from_rgb(s(c.r()), s(c.g()), s(c.b()))
 }
 
 /// A plain secondary button sized to sit next to [`primary`].
