@@ -940,15 +940,6 @@ impl MoltApp {
                     self.mode_row(ui);
                     ui.separator();
                 }
-                if self.busy && self.jobs_total > 0 {
-                    let color = if self.molt_mode { theme::MOLT } else { theme::ACCENT };
-                    ui.add(
-                        egui::ProgressBar::new(self.jobs_done as f32 / self.jobs_total as f32)
-                            .text(format!("{} of {} files", self.jobs_done, self.jobs_total))
-                            .fill(color)
-                            .desired_height(18.0),
-                    );
-                }
                 self.status_row(ui);
             });
     }
@@ -1080,6 +1071,23 @@ impl MoltApp {
                     .on_hover_text("Disk space given back so far");
                 }
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    // While a run is going, the progress bar takes the status
+                    // line's place, so the footer (and the list) keep their size.
+                    if self.busy && self.jobs_total > 0 {
+                        let color = if self.molt_mode { theme::MOLT } else { theme::ACCENT };
+                        let gap = if self.freed > 0 { 16.0 } else { 0.0 };
+                        ui.add(
+                            egui::ProgressBar::new(self.jobs_done as f32 / self.jobs_total as f32)
+                                .text(format!(
+                                    "Extracting… {} of {} files",
+                                    self.jobs_done, self.jobs_total
+                                ))
+                                .fill(color)
+                                .desired_width(ui.available_width() - gap)
+                                .desired_height(22.0),
+                        );
+                        return;
+                    }
                     if self.busy {
                         ui.add(egui::Spinner::new().size(14.0));
                     } else if !self.tone.icon().is_empty() {
@@ -1636,16 +1644,23 @@ fn main() -> Result<(), eframe::Error> {
         None => (false, None),
     };
 
+    // MOLT_UI_SCALE=1.5 draws the whole UI (and window) 1.5x larger, for
+    // sharp README screenshots on a normal-DPI screen.
+    let scale = std::env::var("MOLT_UI_SCALE")
+        .ok()
+        .and_then(|s| s.parse::<f32>().ok())
+        .filter(|s| (0.5..=4.0).contains(s))
+        .unwrap_or(1.0);
     let viewport = if molt_here {
         // A small fixed-size confirm dialog, not the full file browser.
         egui::ViewportBuilder::default()
-            .with_inner_size([440.0, 220.0])
+            .with_inner_size([440.0 * scale, 220.0 * scale])
             .with_resizable(false)
             .with_maximize_button(false)
     } else {
         egui::ViewportBuilder::default()
-            .with_inner_size([800.0, 600.0])
-            .with_min_inner_size([620.0, 420.0])
+            .with_inner_size([800.0 * scale, 600.0 * scale])
+            .with_min_inner_size([620.0 * scale, 420.0 * scale])
     };
     let options = eframe::NativeOptions {
         viewport: viewport.with_drag_and_drop(true).with_icon(load_icon()),
@@ -1658,6 +1673,9 @@ fn main() -> Result<(), eframe::Error> {
         options,
         Box::new(move |cc| {
             theme::install(&cc.egui_ctx);
+            if scale != 1.0 {
+                cc.egui_ctx.set_zoom_factor(scale);
+            }
             let mut app = MoltApp { minimal: molt_here, ..MoltApp::default() };
             // Support `molt-gui archive.zip` / "Open with…" / "Molt here"
             // (open_archive arms the consume-confirmation itself in
