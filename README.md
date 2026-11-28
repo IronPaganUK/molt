@@ -61,15 +61,22 @@ Verify a download: `Get-FileHash <file>` (Windows) or `sha256sum <file>` (Linux)
      Then move the table you're replacing down into the <details> block,
      newest-first. -->
 
+**v9.2.1**
+
+| File | SHA-256 | VirusTotal |
+|---|---|---|
+| `molt-9.2.1-windows-x86_64.exe` | `5f8a5ef888c2bd4a5fbb936b3a898acbb8193d93c67963a09f00241673728e57` | [report](https://www.virustotal.com/gui/file/5f8a5ef888c2bd4a5fbb936b3a898acbb8193d93c67963a09f00241673728e57) |
+| `molt-9.2.1-linux-x86_64.tar.gz` | `6871c93a802bce79ed60cf794caad19b1ffd948c8f521b821c6a10bf6047babd` | [report](https://www.virustotal.com/gui/file/6871c93a802bce79ed60cf794caad19b1ffd948c8f521b821c6a10bf6047babd) |
+
+<details>
+<summary><b>Older versions</b> (click to expand)</summary>
+
 **v9.1.1**
 
 | File | SHA-256 | VirusTotal |
 |---|---|---|
 | `molt-9.1.1-windows-x86_64.exe` | `4443c74a2bdbd7565aaea6f8532d9bcfa0002ed23e788171eba834abc73b9b3e` | [report](https://www.virustotal.com/gui/file/4443c74a2bdbd7565aaea6f8532d9bcfa0002ed23e788171eba834abc73b9b3e) |
 | `molt-9.1.1-linux-x86_64.tar.gz` | `661262a0bec8187399936b4d48a6be5b7be928cb936d925b0c273e7254b18b78` | [report](https://www.virustotal.com/gui/file/661262a0bec8187399936b4d48a6be5b7be928cb936d925b0c273e7254b18b78) |
-
-<details>
-<summary><b>Older versions</b> (click to expand)</summary>
 
 **v8.1.1**
 
