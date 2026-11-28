@@ -4,6 +4,8 @@
 
 Extracting a 100 GB game normally needs ~200 GB free: the archive *plus* the extracted files. Molt consumes the archive as it extracts — each file's compressed bytes are freed from disk the moment that file is safely out. Peak space needed drops from *archive + contents* to roughly *archive + one file*.
 
+<p align="center"><img src="docs/images/overview.png" alt="Molt with a game backup open: eight files listed with their sizes, the destination folder, and the Keep archive / Consume archive switch" width="880"></p>
+
 ```
 $ molt game.zip
 
@@ -23,8 +25,19 @@ Proceed? [y/N] y
 done in 5.2s — 648.4 MiB extracted, archive consumed.
 ```
 
+## What it looks like
 
-![Molt](assets/molt_256.png)
+**Watch the archive shed its skin.** Each file turns green as it's verified and its space is given back, and the reclaimed counter climbs. When the last file is out, the archive is gone:
+
+<p align="center"><img src="docs/images/molt.png" alt="Clicking Extract & consume, confirming, then each file in the list turning to Extracted · freed while the progress bar fills and the reclaimed counter climbs to 1.4 GiB" width="880"></p>
+
+| Confirm before consuming | Done |
+|---|---|
+| <img src="docs/images/confirm.png" alt="The Consume this archive? confirmation, warning there's no undo"> | <img src="docs/images/done.png" alt="Every file extracted and freed, 1.4 GiB reclaimed"> |
+| **Molt here, from the right-click menu** | **Start screen** |
+| <img src="docs/images/molt-here.png" alt="The small Molt here dialog: 24 files will be extracted to the folder next to the archive"> | <img src="docs/images/empty.png" alt="Molt's start screen: drop an archive here, or open one"> |
+
+<sub>Screenshots use demo archives.</sub>
 
 ## Download
 
