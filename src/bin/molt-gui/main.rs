@@ -11,8 +11,8 @@ mod theme;
 mod update;
 
 use eframe::egui::{self, Align, Color32, Layout, RichText, Sense, Stroke, Vec2};
-use molt::formats::{self, Event};
-use molt::util::human;
+use molt::formats::{self, EntryInfo, Event, Existing};
+use molt::util::{fresh_dir, human};
 use std::fs;
 use std::path::{Path, PathBuf};
 use theme::dim;
@@ -41,6 +41,7 @@ enum Status {
     Freed,     // extracted, verified, bytes punched
     Extracted, // extracted; bytes not (yet) freed
     Resumed,   // already extracted and hollowed by an earlier run
+    Skipped,   // a file was already there; left alone
     Failed,
 }
 
@@ -80,6 +81,7 @@ enum Msg {
     Started(usize),
     Done(usize),
     Resumed(usize),
+    Skipped(usize),
     Freed { bytes: u64, indices: Vec<usize> },
     Error { index: usize, err: String },
     Note(String),
@@ -109,6 +111,14 @@ struct MoltApp {
     /// App icon as a texture, for the header and the "Molt here" dialog.
     logo: Option<egui::TextureHandle>,
     confirm_pending: bool,
+    /// Listing and resume state from when the archive was opened, for
+    /// spotting files that are already in the destination.
+    infos: Vec<EntryInfo>,
+    hollowed: Vec<bool>,
+    /// The "files already there" dialog is showing for this many files.
+    existing_prompt: Option<usize>,
+    /// What the next run does with files that are already there.
+    existing: Existing,
     pending_title: Option<String>,
     jobs_total: usize,
     jobs_done: usize,
@@ -173,6 +183,10 @@ impl Default for MoltApp {
             tone: Tone::Info,
             logo: None,
             confirm_pending: false,
+            infos: Vec::new(),
+            hollowed: Vec::new(),
+            existing_prompt: None,
+            existing: Existing::Skip,
             pending_title: None,
             jobs_total: 0,
             jobs_done: 0,
@@ -258,7 +272,10 @@ impl MoltApp {
         let updating = !matches!(self.update, UpdateUi::Hidden);
         #[cfg(not(windows))]
         let updating = false;
-        self.password_request.is_some() || (self.confirm_pending && !self.minimal) || updating
+        self.password_request.is_some()
+            || self.existing_prompt.is_some()
+            || (self.confirm_pending && !self.minimal)
+            || updating
     }
 
     fn open_archive(&mut self, path: PathBuf) {
@@ -297,6 +314,8 @@ impl MoltApp {
                 })?;
             needs_password = backend.needs_password();
             self.kind = backend.kind();
+            self.infos = backend.entries().to_vec();
+            self.hollowed = backend.hollowed();
             self.entries = backend
                 .entries()
                 .iter()
@@ -323,7 +342,7 @@ impl MoltApp {
                 self.out_dir = Some(default_out_dir(&path));
                 self.archive_path = Some(path);
                 if self.minimal {
-                    self.confirm_pending = true;
+                    self.request_extraction();
                 }
             }
             Err(e) if needs_password => {
@@ -339,10 +358,42 @@ impl MoltApp {
         }
     }
 
+    /// The Extract button (or "Molt here" once the archive is open): ask
+    /// about files already in the destination first, then carry on.
+    fn request_extraction(&mut self) {
+        self.existing = Existing::Skip;
+        let clash = self.clashes();
+        if clash > 0 {
+            self.existing_prompt = Some(clash);
+        } else {
+            self.after_existing_check();
+        }
+    }
+
+    /// Ticked, not-yet-extracted files that would land on an existing file.
+    fn clashes(&self) -> usize {
+        let Some(out_dir) = self.out_dir.as_deref() else { return 0 };
+        let selected: Vec<bool> = self
+            .entries
+            .iter()
+            .map(|e| e.selected && e.status == Status::Pending)
+            .collect();
+        formats::existing_files(&self.infos, &self.hollowed, out_dir, Some(&selected)).len()
+    }
+
+    fn after_existing_check(&mut self) {
+        if self.molt_mode {
+            self.confirm_pending = true;
+        } else {
+            self.start_extraction();
+        }
+    }
+
     fn start_extraction(&mut self) {
         let Some(archive) = self.archive_path.clone() else { return };
         let Some(out_dir) = self.out_dir.clone() else { return };
         let molt_mode = self.molt_mode;
+        let existing = self.existing;
         let password = self.password.clone();
         let selected: Vec<bool> = self
             .entries
@@ -379,12 +430,14 @@ impl MoltApp {
                             out_dir: &out_dir,
                             selected: Some(&selected),
                             molt: molt_mode,
+                            existing,
                         },
                         &mut |ev| {
                             let _ = tx.send(match ev {
                                 Event::Started { index } => Msg::Started(index),
                                 Event::Done { index } => Msg::Done(index),
                                 Event::Resumed { index } => Msg::Resumed(index),
+                                Event::Skipped { index } => Msg::Skipped(index),
                                 Event::Freed { bytes, indices } => Msg::Freed { bytes, indices },
                                 Event::Error { index, message } => {
                                     Msg::Error { index, err: message }
@@ -450,6 +503,7 @@ impl MoltApp {
                         out_dir: &tmp,
                         selected: Some(&selected),
                         molt: false, // drag-out is always a non-destructive copy
+                        existing: Existing::Skip,
                     },
                     &mut |_| {},
                 )
@@ -606,6 +660,12 @@ impl MoltApp {
                         e.status = Status::Resumed;
                     }
                 }
+                Msg::Skipped(i) => {
+                    self.jobs_done += 1;
+                    if let Some(e) = self.entries.get_mut(i) {
+                        e.status = Status::Skipped;
+                    }
+                }
                 Msg::Freed { bytes, indices } => {
                     self.freed += bytes;
                     for i in indices {
@@ -642,6 +702,16 @@ impl MoltApp {
                         self.pending_title = Some("Molt".to_string());
                     } else if failed || self.tone == Tone::Err {
                         // keep the error visible
+                    } else if let n @ 1.. = self.files().filter(|e| e.status == Status::Skipped).count() {
+                        self.say(
+                            Tone::Warn,
+                            format!(
+                                "Done — {n} file{} skipped because {} already there{}.",
+                                if n == 1 { "" } else { "s" },
+                                if n == 1 { "it was" } else { "they were" },
+                                if self.molt_mode { ", so the archive was kept" } else { "" }
+                            ),
+                        );
                     } else if self.molt_mode {
                         if self.freed > 0 {
                             self.say(
@@ -715,6 +785,7 @@ impl eframe::App for MoltApp {
             theme::dim_background(ctx);
         }
         self.password_dialog(ctx);
+        self.existing_dialog(ctx);
         if self.confirm_pending && !self.minimal {
             self.confirm_dialog(ctx);
         }
@@ -784,6 +855,10 @@ fn status_cell(ui: &mut egui::Ui, status: Status, selected: bool, busy: bool) {
         Status::Resumed => {
             ui.label(RichText::new("✔ Already extracted").color(theme::OK))
                 .on_hover_text("Extracted by an earlier, interrupted run");
+        }
+        Status::Skipped => {
+            ui.label(RichText::new("↷ Skipped").color(theme::WARN))
+                .on_hover_text("A file with this name was already there, so it was left alone");
         }
         Status::Failed => {
             ui.label(RichText::new("✖ Failed").color(theme::ERR));
@@ -1051,11 +1126,7 @@ impl MoltApp {
             ui.add(egui::Label::new(dim(text).small()).wrap());
         });
         if go {
-            if self.molt_mode {
-                self.confirm_pending = true;
-            } else {
-                self.start_extraction();
-            }
+            self.request_extraction();
         }
     }
 
@@ -1309,8 +1380,8 @@ impl MoltApp {
         egui::CentralPanel::default()
             .frame(egui::Frame::none().fill(theme::BG).inner_margin(egui::Margin::same(20.0)))
             .show(ctx, |ui| {
-                if self.password_request.is_some() {
-                    return; // the password dialog covers this
+                if self.password_request.is_some() || self.existing_prompt.is_some() {
+                    return; // a dialog covers this
                 }
                 let (title, color) = if self.confirm_pending {
                     ("Consume this archive?", theme::TEXT)
@@ -1447,6 +1518,77 @@ impl MoltApp {
             }
             self.archive_name.clear();
             self.say(Tone::Warn, "That archive is encrypted — no password given.");
+        }
+    }
+
+    /// Some ticked files are already in the destination: skip them,
+    /// replace them, or extract everything into a new folder.
+    fn existing_dialog(&mut self, ctx: &egui::Context) {
+        let Some(n) = self.existing_prompt else { return };
+        let dest = self.out_dir.as_ref().map(|d| d.display().to_string()).unwrap_or_default();
+        let new_dir = self.out_dir.as_deref().map(fresh_dir);
+        let new_name = new_dir
+            .as_deref()
+            .and_then(Path::file_name)
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let mut choice: Option<Option<Existing>> = None; // Some(None) = new folder
+        let mut cancel = false;
+        theme::dialog("existing").show(ctx, |ui| {
+            ui.set_width(420.0);
+            ui.label(
+                RichText::new(if n == 1 {
+                    "A file is already there".to_string()
+                } else {
+                    format!("{n} files are already there")
+                })
+                .font(theme::semibold(17.0)),
+            );
+            ui.add_space(6.0);
+            ui.label(if n == 1 {
+                "One of the files you're extracting already exists in:"
+            } else {
+                "Some of the files you're extracting already exist in:"
+            });
+            ui.add(egui::Label::new(dim(dest)).wrap());
+            ui.add_space(6.0);
+            ui.add(
+                egui::Label::new(dim(format!(
+                    "Skip leaves them alone{}. New folder extracts everything to “{new_name}” instead.",
+                    if self.molt_mode { " and keeps the archive" } else { "" }
+                )))
+                .wrap(),
+            );
+            theme::button_row(ui, |ui| {
+                if ui.add(theme::secondary("Cancel")).clicked() {
+                    cancel = true;
+                }
+                if ui.add(theme::secondary("Replace")).clicked() {
+                    choice = Some(Some(Existing::Replace));
+                }
+                if ui.add(theme::secondary("New folder")).clicked() {
+                    choice = Some(None);
+                }
+                if ui.add(theme::primary("Skip", theme::ACCENT)).clicked() {
+                    choice = Some(Some(Existing::Skip));
+                }
+            });
+        });
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            cancel = true;
+        }
+        if let Some(choice) = choice {
+            self.existing_prompt = None;
+            match choice {
+                Some(e) => self.existing = e,
+                None => self.out_dir = new_dir,
+            }
+            self.after_existing_check();
+        } else if cancel {
+            self.existing_prompt = None;
+            if self.minimal {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
         }
     }
 

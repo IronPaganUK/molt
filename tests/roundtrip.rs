@@ -35,7 +35,7 @@ fn extract_all(archive: &Path, out_dir: &Path, molt_mode: bool) -> formats::Summ
     let mut backend = formats::open(archive).expect("open backend");
     let summary = backend
         .extract(
-            &ExtractOptions { out_dir, selected: None, molt: molt_mode },
+            &ExtractOptions { out_dir, selected: None, molt: molt_mode, existing: Default::default() },
             &mut |_| {},
         )
         .expect("extract");
@@ -117,7 +117,7 @@ fn zip_partial_selection_keeps_unselected_bytes() {
     selected[0] = true;
     let summary = backend
         .extract(
-            &ExtractOptions { out_dir: &out, selected: Some(&selected), molt: true },
+            &ExtractOptions { out_dir: &out, selected: Some(&selected), molt: true, existing: Default::default() },
             &mut |_| {},
         )
         .expect("extract");
@@ -131,7 +131,7 @@ fn zip_partial_selection_keeps_unselected_bytes() {
     let mut backend = formats::open(&archive).expect("reopen backend");
     let mut resumed_events = 0;
     let summary2 = backend
-        .extract(&ExtractOptions { out_dir: &out2, selected: None, molt: true }, &mut |ev| {
+        .extract(&ExtractOptions { out_dir: &out2, selected: None, molt: true, existing: Default::default() }, &mut |ev| {
             if let Event::Resumed { .. } = ev {
                 resumed_events += 1;
             }
@@ -168,7 +168,7 @@ fn zip_corrupt_entry_is_not_punched_and_archive_kept() {
     let mut backend = formats::open(&archive).expect("open backend");
     let summary = backend
         .extract(
-            &ExtractOptions { out_dir: &out, selected: None, molt: true },
+            &ExtractOptions { out_dir: &out, selected: None, molt: true, existing: Default::default() },
             &mut |ev| {
                 if let Event::Error { .. } = ev {
                     errors += 1;
@@ -216,7 +216,7 @@ fn tar_gz_partial_selection_frees_nothing() {
     let mut noted = false;
     let summary = backend
         .extract(
-            &ExtractOptions { out_dir: &out, selected: Some(&selected), molt: true },
+            &ExtractOptions { out_dir: &out, selected: Some(&selected), molt: true, existing: Default::default() },
             &mut |ev| {
                 if let Event::Note(_) = ev {
                     noted = true;
@@ -255,4 +255,144 @@ fn bare_gz_single_file() {
     assert!(summary.all_out);
     assert_eq!(fs::read(out.join("big1.txt")).unwrap(), data);
     assert!(!archive.exists());
+}
+
+/// Put a file of our own where `name` would be extracted.
+fn plant(out_dir: &Path, name: &str, data: &[u8]) {
+    let p = out_dir.join(name);
+    fs::create_dir_all(p.parent().unwrap()).unwrap();
+    fs::write(p, data).unwrap();
+}
+
+fn extract_with(
+    archive: &Path,
+    out_dir: &Path,
+    existing: formats::Existing,
+) -> (formats::Summary, Vec<usize>) {
+    let mut backend = formats::open(archive).expect("open backend");
+    let mut skipped = Vec::new();
+    let summary = backend
+        .extract(
+            &ExtractOptions { out_dir, selected: None, molt: true, existing },
+            &mut |ev| {
+                if let Event::Skipped { index } = ev {
+                    skipped.push(index);
+                }
+            },
+        )
+        .expect("extract");
+    (summary, skipped)
+}
+
+#[test]
+fn zip_existing_file_is_skipped_by_default() {
+    let dir = tempfile::tempdir().unwrap();
+    let archive = dir.path().join("t.zip");
+    let out = dir.path().join("out");
+    make_zip(&archive);
+    plant(&out, "data/big2.txt", b"mine, don't touch");
+
+    let backend = formats::open(&archive).unwrap();
+    assert_eq!(backend.existing_files(&out, None), vec![1]);
+    drop(backend);
+
+    let (summary, skipped) = extract_with(&archive, &out, formats::Existing::default());
+    assert_eq!(skipped, vec![1]);
+    assert_eq!(summary.skipped, 1);
+    assert_eq!(summary.failed, 0);
+    assert!(!summary.all_out, "an archive with a skipped file must be kept");
+    assert_eq!(fs::read(out.join("data/big2.txt")).unwrap(), b"mine, don't touch");
+    for (name, data) in payload() {
+        if name != "data/big2.txt" {
+            assert_eq!(fs::read(out.join(name)).unwrap(), data, "{name} mismatch");
+        }
+    }
+
+    // The skipped entry's bytes are still in the archive: a second run
+    // into a clean folder gets it out and finishes the job.
+    let out2 = dir.path().join("out2");
+    let (summary2, _) = extract_with(&archive, &out2, formats::Existing::default());
+    assert_eq!(summary2.failed, 0);
+    assert_eq!(summary2.resumed, 3);
+    assert!(summary2.all_out);
+    assert_eq!(fs::read(out2.join("data/big2.txt")).unwrap(), payload()[1].1);
+}
+
+#[test]
+fn zip_existing_file_is_replaced_when_asked() {
+    let dir = tempfile::tempdir().unwrap();
+    let archive = dir.path().join("t.zip");
+    let out = dir.path().join("out");
+    make_zip(&archive);
+    plant(&out, "small.txt", b"old");
+
+    let (summary, skipped) = extract_with(&archive, &out, formats::Existing::Replace);
+    assert!(skipped.is_empty());
+    assert!(summary.all_out);
+    verify_out(&out);
+}
+
+#[test]
+fn zip_resume_into_same_folder_is_not_a_clash() {
+    let dir = tempfile::tempdir().unwrap();
+    let archive = dir.path().join("t.zip");
+    let out = dir.path().join("out");
+    make_zip(&archive);
+
+    // Run 1: only the first entry, so it's extracted and hollowed.
+    let mut backend = formats::open(&archive).unwrap();
+    let mut selected = vec![false; backend.entries().len()];
+    selected[0] = true;
+    backend
+        .extract(
+            &ExtractOptions { out_dir: &out, selected: Some(&selected), molt: true, existing: Default::default() },
+            &mut |_| {},
+        )
+        .unwrap();
+    // Its file is Molt's own output from run 1, not something to protect.
+    assert!(backend.existing_files(&out, None).is_empty());
+    drop(backend);
+
+    // Run 2 into the same folder resumes and finishes without skipping.
+    let (summary, skipped) = extract_with(&archive, &out, formats::Existing::default());
+    assert!(skipped.is_empty());
+    assert_eq!(summary.resumed, 1);
+    assert!(summary.all_out);
+    verify_out(&out);
+}
+
+#[test]
+fn tar_gz_skipped_file_stops_punching() {
+    let dir = tempfile::tempdir().unwrap();
+    let archive = dir.path().join("t.tar.gz");
+    let out = dir.path().join("out");
+    make_tar_gz(&archive);
+    plant(&out, "big1.txt", b"mine");
+
+    let (summary, skipped) = extract_with(&archive, &out, formats::Existing::default());
+    assert_eq!(skipped, vec![0]);
+    assert_eq!(summary.freed, 0, "a stream with a skipped file must not be punched");
+    assert!(!summary.all_out);
+    assert_eq!(fs::read(out.join("big1.txt")).unwrap(), b"mine");
+    assert_eq!(fs::read(out.join("small.txt")).unwrap(), b"hello\n");
+}
+
+#[test]
+fn bare_gz_existing_file_is_skipped() {
+    let dir = tempfile::tempdir().unwrap();
+    let archive = dir.path().join("big1.txt.gz");
+    let out = dir.path().join("out");
+    let mut gz = flate2::write::GzEncoder::new(
+        fs::File::create(&archive).unwrap(),
+        flate2::Compression::default(),
+    );
+    gz.write_all(b"from the archive").unwrap();
+    gz.finish().unwrap();
+    plant(&out, "big1.txt", b"mine");
+
+    let (summary, skipped) = extract_with(&archive, &out, formats::Existing::default());
+    assert_eq!(skipped, vec![0]);
+    assert_eq!(summary.freed, 0);
+    assert!(!summary.all_out);
+    assert_eq!(fs::read(out.join("big1.txt")).unwrap(), b"mine");
 }

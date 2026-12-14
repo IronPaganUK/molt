@@ -24,7 +24,10 @@ use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::Path;
 
+use crate::util::safe_join;
+
 /// One entry as shown to the user (listing order == event index space).
+#[derive(Clone, Debug)]
 pub struct EntryInfo {
     pub name: String,
     pub size: u64,
@@ -44,10 +47,25 @@ pub enum Event {
     /// `bytes` of archive data were punched from disk. `indices` lists the
     /// entries whose payload that was (may be empty for stream formats).
     Freed { bytes: u64, indices: Vec<usize> },
+    /// Entry `index` was left alone because a file is already at its
+    /// destination and [`Existing::Skip`] is in effect.
+    Skipped { index: usize },
     /// Entry `index` failed; extraction may continue with later entries.
     Error { index: usize, message: String },
     /// Informational message worth surfacing to the user.
     Note(String),
+}
+
+/// What to do when a file is already where an entry would be extracted.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Existing {
+    /// Leave the file on disk alone and don't extract that entry. Its bytes
+    /// stay in the archive, so the archive is never deleted after a run
+    /// that skipped something.
+    #[default]
+    Skip,
+    /// Overwrite it.
+    Replace,
 }
 
 pub struct ExtractOptions<'a> {
@@ -56,6 +74,9 @@ pub struct ExtractOptions<'a> {
     pub selected: Option<&'a [bool]>,
     /// Consume the archive as it extracts (hole punching).
     pub molt: bool,
+    /// Files already at the destination. Only [`extract`] honours this;
+    /// a backend's own `extract_raw` always overwrites.
+    pub existing: Existing,
 }
 
 impl ExtractOptions<'_> {
@@ -72,6 +93,8 @@ pub struct Summary {
     /// Entries skipped because an earlier run already extracted and
     /// hollowed them.
     pub resumed: usize,
+    /// Entries left alone because a file was already at their destination.
+    pub skipped: usize,
     pub freed: u64,
     /// True when every entry in the archive is out and verified and the
     /// caller may delete the hollow shell (only ever true in molt mode).
@@ -91,7 +114,16 @@ pub trait Backend {
     fn needs_password(&self) -> bool {
         false
     }
-    fn extract(
+    /// Entries an earlier run already extracted and hollowed out, parallel
+    /// to `entries()`. Their files on disk are Molt's own output, not
+    /// something to protect.
+    fn hollowed(&self) -> Vec<bool> {
+        vec![false; self.entries().len()]
+    }
+    /// Extract without looking at what's already on disk: existing files
+    /// are overwritten. Call [`extract`] instead, which honours
+    /// [`ExtractOptions::existing`].
+    fn extract_raw(
         &mut self,
         opts: &ExtractOptions,
         on: &mut dyn FnMut(Event),
@@ -99,6 +131,76 @@ pub trait Backend {
 
     fn total_uncompressed(&self) -> u64 {
         self.entries().iter().map(|e| e.size).sum()
+    }
+}
+
+/// Selected files in `entries` that already exist at their destination in
+/// `out_dir`. Entries flagged in `hollowed` don't count: those files were
+/// left by an earlier, interrupted Molt run, and resuming carries on past
+/// them. `existing_files` on a `dyn Backend` fills in both lists for you.
+pub fn existing_files(
+    entries: &[EntryInfo],
+    hollowed: &[bool],
+    out_dir: &Path,
+    selected: Option<&[bool]>,
+) -> Vec<usize> {
+    entries
+        .iter()
+        .enumerate()
+        .filter(|&(i, e)| {
+            !e.is_dir
+                && selected.is_none_or(|s| s.get(i).copied().unwrap_or(false))
+                && !hollowed.get(i).copied().unwrap_or(false)
+                && safe_join(out_dir, &e.name)
+                    .and_then(|p| p.symlink_metadata().ok())
+                    // An empty file on top of an empty file loses nothing.
+                    .is_some_and(|m| !(e.size == 0 && m.is_file() && m.len() == 0))
+        })
+        .map(|(i, _)| i)
+        .collect()
+}
+
+impl dyn Backend {
+    /// Selected files that already exist at their destination in `out_dir`,
+    /// not counting ones an earlier Molt run of this archive left there.
+    pub fn existing_files(&self, out_dir: &Path, selected: Option<&[bool]>) -> Vec<usize> {
+        existing_files(self.entries(), &self.hollowed(), out_dir, selected)
+    }
+
+    /// Extract the selected entries, honouring [`ExtractOptions::existing`].
+    ///
+    /// With [`Existing::Skip`], entries whose file is already on disk are
+    /// reported as [`Event::Skipped`] and dropped from the selection before
+    /// the backend runs. That keeps every safety rule that applies to a
+    /// partial selection: a skipped entry's bytes are never freed, solid
+    /// and stream archives aren't punched, and the archive isn't deleted.
+    pub fn extract(
+        &mut self,
+        opts: &ExtractOptions,
+        on: &mut dyn FnMut(Event),
+    ) -> io::Result<Summary> {
+        if opts.existing == Existing::Replace {
+            return self.extract_raw(opts, on);
+        }
+        let skip = self.existing_files(opts.out_dir, opts.selected);
+        if skip.is_empty() {
+            return self.extract_raw(opts, on);
+        }
+        let mut selected: Vec<bool> = (0..self.entries().len())
+            .map(|i| opts.is_selected(i))
+            .collect();
+        for &i in &skip {
+            selected[i] = false;
+            on(Event::Skipped { index: i });
+        }
+        let inner = ExtractOptions {
+            selected: Some(&selected),
+            ..*opts
+        };
+        let mut summary = self.extract_raw(&inner, on)?;
+        summary.skipped = skip.len();
+        summary.all_out = false;
+        Ok(summary)
     }
 }
 

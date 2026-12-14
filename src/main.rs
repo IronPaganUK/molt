@@ -8,12 +8,12 @@
 //! Multiple archives can be given at once ("group molt"): they're molted
 //! one after another, each consumed on success.
 
-use molt::formats::{self, Event};
-use molt::util::human;
+use molt::formats::{self, Event, Existing};
+use molt::util::{fresh_dir, human};
 
 use std::env;
 use std::fs;
-use std::io::{self, Write};
+use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::exit;
 
@@ -26,6 +26,15 @@ struct Options {
     dry_run: bool,            // report the space profile, extract nothing
     yes: bool,                // skip the destructive-operation confirmation
     password: Option<String>,
+    existing: Option<OnExisting>, // None = ask (or skip when we can't ask)
+}
+
+/// What to do when files are already where the archive would put them.
+#[derive(Clone, Copy, PartialEq)]
+enum OnExisting {
+    Skip,
+    Replace,
+    NewFolder,
 }
 
 fn usage() -> ! {
@@ -47,12 +56,17 @@ OPTIONS:
     -n, --dry-run        Show the space profile without extracting
     -y, --yes            Don't ask for confirmation before consuming
     -p, --password <PW>  Password for encrypted zip/7z/rar (prompted if omitted)
+    -e, --existing <WHAT>
+                         Files already in the destination: skip, replace,
+                         or new (extract into a new folder). Default: ask,
+                         or skip when it can't ask (-y or no terminal)
     -h, --help           Show this help
 
 By default Molt CONSUMES each archive as it extracts: entries are
 verified where the format carries a checksum, then their compressed
 bytes are freed from disk. When extraction finishes the archive file is
-deleted. There is no undo."
+deleted. There is no undo. Existing files are never replaced unless you
+say so, and an archive with skipped files is kept."
     );
     exit(2);
 }
@@ -61,6 +75,7 @@ fn parse_args() -> Options {
     let mut archives: Vec<PathBuf> = Vec::new();
     let mut out_dir: Option<PathBuf> = None;
     let mut password: Option<String> = None;
+    let mut existing: Option<OnExisting> = None;
     let (mut keep, mut dry_run, mut yes) = (false, false, false);
 
     let mut args = env::args().skip(1);
@@ -74,6 +89,14 @@ fn parse_args() -> Options {
                 out_dir = Some(PathBuf::from(args.next().unwrap_or_else(|| usage())))
             }
             "-p" | "--password" => password = Some(args.next().unwrap_or_else(|| usage())),
+            "-e" | "--existing" => {
+                existing = Some(match args.next().as_deref() {
+                    Some("skip") => OnExisting::Skip,
+                    Some("replace") => OnExisting::Replace,
+                    Some("new") => OnExisting::NewFolder,
+                    _ => usage(),
+                })
+            }
             _ if a.starts_with('-') => usage(),
             _ => archives.push(PathBuf::from(a)),
         }
@@ -82,7 +105,7 @@ fn parse_args() -> Options {
     if archives.is_empty() {
         usage();
     }
-    Options { archives, out_dir, keep, dry_run, yes, password }
+    Options { archives, out_dir, keep, dry_run, yes, password, existing }
 }
 
 /// Destination directory for one archive, honoring `-o` and the batch size.
@@ -191,6 +214,35 @@ fn run(opts: &Options) -> io::Result<()> {
     Ok(())
 }
 
+/// Ask what to do about files already in the destination.
+/// `None` means quit without touching anything.
+fn ask_existing(out_dir: &Path, count: usize, example: &str) -> io::Result<Option<OnExisting>> {
+    if count == 1 {
+        eprintln!("\n{example} is already in {}.", out_dir.display());
+    } else {
+        eprintln!(
+            "\n{count} files are already in {} (e.g. {example}).",
+            out_dir.display()
+        );
+    }
+    let them = if count == 1 { "it" } else { "them" };
+    loop {
+        eprint!("[s]kip {them}, [r]eplace {them}, extract to a [n]ew folder, or [q]uit? [S/r/n/q] ");
+        io::stderr().flush()?;
+        let mut line = String::new();
+        if io::stdin().read_line(&mut line)? == 0 {
+            return Ok(None);
+        }
+        match line.trim().to_ascii_lowercase().as_str() {
+            "" | "s" | "skip" => return Ok(Some(OnExisting::Skip)),
+            "r" | "replace" => return Ok(Some(OnExisting::Replace)),
+            "n" | "new" => return Ok(Some(OnExisting::NewFolder)),
+            "q" | "quit" => return Ok(None),
+            _ => {}
+        }
+    }
+}
+
 /// Print the space profile for one archive (dry run).
 fn print_profile(opts: &Options, archive: &Path) -> io::Result<()> {
     let archive_size = fs::metadata(archive)?.len();
@@ -218,7 +270,7 @@ fn molt_one(
     password: &mut Option<String>,
 ) -> io::Result<bool> {
     let archive_size = fs::metadata(archive)?.len();
-    let out_dir = out_dir_for(opts, archive);
+    let mut out_dir = out_dir_for(opts, archive);
     let may_prompt = !opts.yes;
 
     // Open, prompting for a password if the archive is encrypted.
@@ -248,6 +300,42 @@ fn molt_one(
         }
     };
 
+    // Files already where this archive would put them.
+    let clash = backend.existing_files(&out_dir, None);
+    let mut existing = Existing::Skip;
+    if !clash.is_empty() {
+        let choice = match opts.existing {
+            Some(c) => c,
+            None if may_prompt && io::stdin().is_terminal() => {
+                match ask_existing(&out_dir, clash.len(), &backend.entries()[clash[0]].name)? {
+                    Some(c) => c,
+                    None => {
+                        println!("aborted — nothing touched.");
+                        return Ok(false);
+                    }
+                }
+            }
+            None => {
+                eprintln!(
+                    "molt: note: {} file{} already in {}, skipping {} (use --existing to choose)",
+                    clash.len(),
+                    if clash.len() == 1 { " is" } else { "s are" },
+                    out_dir.display(),
+                    if clash.len() == 1 { "it" } else { "them" },
+                );
+                OnExisting::Skip
+            }
+        };
+        match choice {
+            OnExisting::Skip => {}
+            OnExisting::Replace => existing = Existing::Replace,
+            OnExisting::NewFolder => {
+                out_dir = fresh_dir(&out_dir);
+                println!("extracting to {}", out_dir.display());
+            }
+        }
+    }
+
     let file_count = backend.entries().iter().filter(|e| !e.is_dir).count();
     let total_uncompressed = backend.total_uncompressed();
 
@@ -266,7 +354,12 @@ fn molt_one(
     let dirs: Vec<bool> = backend.entries().iter().map(|e| e.is_dir).collect();
 
     let summary = backend.extract(
-        &formats::ExtractOptions { out_dir: &out_dir, selected: None, molt: !opts.keep },
+        &formats::ExtractOptions {
+            out_dir: &out_dir,
+            selected: None,
+            molt: !opts.keep,
+            existing,
+        },
         &mut |ev| match ev {
             Event::Started { .. } => {}
             Event::Done { index } => {
@@ -289,6 +382,14 @@ fn molt_one(
                         names[index]
                     );
                 }
+            }
+            Event::Skipped { index } => {
+                done += 1;
+                println!(
+                    "[{:>4}/{file_count}] {}  (skipped, already there)",
+                    done.min(file_count),
+                    names[index]
+                );
             }
             Event::Freed { bytes, .. } => freed += bytes,
             Event::Error { index, message } => {
@@ -316,11 +417,16 @@ fn molt_one(
         Ok(true)
     } else if opts.keep {
         println!(
-            "done in {:.1?} — {} extracted, archive kept{}.",
+            "done in {:.1?} — {} extracted, archive kept{}{}.",
             started.elapsed(),
             human(total_uncompressed),
             if summary.failed > 0 {
                 format!(" ({} entries failed)", summary.failed)
+            } else {
+                String::new()
+            },
+            if summary.skipped > 0 {
+                format!(" ({} skipped, already there)", summary.skipped)
             } else {
                 String::new()
             }
@@ -334,7 +440,14 @@ fn molt_one(
             "done in {:.1?} — {} freed so far{}.",
             started.elapsed(),
             human(summary.freed),
-            if summary.failed > 0 {
+            if summary.failed == 0 && summary.skipped > 0 {
+                format!(
+                    ", {} file{} skipped because {} already there — archive kept",
+                    summary.skipped,
+                    if summary.skipped == 1 { "" } else { "s" },
+                    if summary.skipped == 1 { "it was" } else { "they were" }
+                )
+            } else if summary.failed > 0 {
                 format!(
                     ", {} entr{} failed — archive kept",
                     summary.failed,

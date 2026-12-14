@@ -39,7 +39,7 @@ fn roundtrip_encrypted(name: &str) {
     // (Header-encrypted archives already fail at open, which is fine.)
     if let Ok(mut b) = formats::open_with_password(&archive, Some("wrong-password")) {
         let summary = b
-            .extract(&ExtractOptions { out_dir: &out, selected: None, molt: true }, &mut |_| {})
+            .extract(&ExtractOptions { out_dir: &out, selected: None, molt: true, existing: Default::default() }, &mut |_| {})
             .expect("extract call itself should not abort");
         assert!(summary.failed > 0, "{name}: wrong password must fail entries");
         assert!(!summary.all_out);
@@ -51,10 +51,13 @@ fn roundtrip_encrypted(name: &str) {
     assert!(!b.needs_password());
     let out2 = dir.path().join("out2");
     let summary = b
-        .extract(&ExtractOptions { out_dir: &out2, selected: None, molt: true }, &mut |_| {})
+        .extract(&ExtractOptions { out_dir: &out2, selected: None, molt: true, existing: Default::default() }, &mut |_| {})
         .expect("extract");
     assert_eq!(summary.failed, 0, "{name}: extraction with password failed");
     assert!(summary.all_out);
+    // Everything this run wrote is Molt's own output now that the archive
+    // is hollow, so re-running into the same folder must not see clashes.
+    assert!(b.existing_files(&out2, None).is_empty(), "{name}: hollowed files seen as clashes");
     drop(b);
     fs::remove_file(&archive).unwrap();
     assert_eq!(fs::read(out2.join("f1.txt")).unwrap(), expected_f1(), "{name}: content");

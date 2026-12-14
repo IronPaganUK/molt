@@ -31,3 +31,17 @@ pub fn safe_join(out_dir: &Path, name: &str) -> Option<PathBuf> {
     }
     Some(p)
 }
+
+/// `dir` if nothing is there yet, otherwise the first free "dir (2)",
+/// "dir (3)", … next to it. For extracting into a new folder instead of
+/// on top of an old one.
+pub fn fresh_dir(dir: &Path) -> PathBuf {
+    if dir.symlink_metadata().is_err() {
+        return dir.to_path_buf();
+    }
+    let name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    (2u32..)
+        .map(|n| dir.with_file_name(format!("{name} ({n})")))
+        .find(|p| p.symlink_metadata().is_err())
+        .expect("ran out of folder numbers")
+}

@@ -139,7 +139,21 @@ impl Backend for RarBackend {
         self.any_encrypted && self.password.is_none()
     }
 
-    fn extract(
+    fn hollowed(&self) -> Vec<bool> {
+        let n = self.entries.len();
+        let Ok(h) = fs::File::open(&self.path) else {
+            return vec![false; n];
+        };
+        if self.ranges.len() != n {
+            return vec![false; n];
+        }
+        self.ranges
+            .iter()
+            .map(|r| punch::hollowed(&h, r.data_start, r.data_len).unwrap_or(false))
+            .collect()
+    }
+
+    fn extract_raw(
         &mut self,
         opts: &ExtractOptions,
         on: &mut dyn FnMut(Event),
@@ -178,8 +192,11 @@ impl Backend for RarBackend {
         };
         fs::create_dir_all(opts.out_dir)?;
         // Read-only handle for resume detection (works in --keep mode too).
-        let check_handle =
-            if self.ranges.is_empty() { None } else { fs::File::open(&self.path).ok() };
+        let check_handle = if self.ranges.is_empty() {
+            None
+        } else {
+            fs::File::open(&self.path).ok()
+        };
 
         let mut freed = 0u64;
         let mut failed = 0usize;
@@ -199,7 +216,10 @@ impl Backend for RarBackend {
                     for i in index..self.entries.len() {
                         if opts.is_selected(i) {
                             failed += 1;
-                            on(Event::Error { index: i, message: format!("rar error: {e}") });
+                            on(Event::Error {
+                                index: i,
+                                message: format!("rar error: {e}"),
+                            });
                         }
                     }
                     break;
@@ -254,9 +274,12 @@ impl Backend for RarBackend {
                 }
             }
             // unrar sanitizes paths itself, but reject traversal outright.
-            let unsafe_path = Path::new(&self.entries[index].name)
-                .components()
-                .any(|c| !matches!(c, std::path::Component::Normal(_) | std::path::Component::CurDir));
+            let unsafe_path = Path::new(&self.entries[index].name).components().any(|c| {
+                !matches!(
+                    c,
+                    std::path::Component::Normal(_) | std::path::Component::CurDir
+                )
+            });
 
             if selected && !unsafe_path {
                 on(Event::Started { index });
@@ -269,7 +292,10 @@ impl Backend for RarBackend {
                                 && punch::punch_hole(h, r.data_start, r.data_len).is_ok()
                             {
                                 freed += r.data_len;
-                                on(Event::Freed { bytes: r.data_len, indices: vec![index] });
+                                on(Event::Freed {
+                                    bytes: r.data_len,
+                                    indices: vec![index],
+                                });
                             }
                         }
                         on(Event::Done { index });
@@ -278,7 +304,10 @@ impl Backend for RarBackend {
                         // The typestate handle is consumed on error; the
                         // rest of the archive is unreachable in this run.
                         failed += 1;
-                        on(Event::Error { index, message: format!("rar error: {e}") });
+                        on(Event::Error {
+                            index,
+                            message: format!("rar error: {e}"),
+                        });
                         for i in index + 1..self.entries.len() {
                             if opts.is_selected(i) {
                                 failed += 1;
@@ -305,7 +334,10 @@ impl Backend for RarBackend {
                         for i in index + 1..self.entries.len() {
                             if opts.is_selected(i) {
                                 failed += 1;
-                                on(Event::Error { index: i, message: format!("rar error: {e}") });
+                                on(Event::Error {
+                                    index: i,
+                                    message: format!("rar error: {e}"),
+                                });
                             }
                         }
                         break;
@@ -321,7 +353,13 @@ impl Backend for RarBackend {
         // redundant archive is safe. Incremental freeing is a bonus we only
         // get when the entry offsets are mappable.
         let all_out = opts.molt && failed == 0 && full_run;
-        Ok(Summary { failed, resumed, freed, all_out })
+        Ok(Summary {
+            failed,
+            resumed,
+            skipped: 0,
+            freed,
+            all_out,
+        })
     }
 }
 
@@ -361,7 +399,9 @@ fn rd<R: Read>(r: &mut R, buf: &mut [u8]) -> io::Result<bool> {
 fn vint(buf: &[u8], pos: &mut usize) -> io::Result<u64> {
     let mut v = 0u64;
     for shift in (0..70).step_by(7) {
-        let b = *buf.get(*pos).ok_or_else(|| invalid("rar5: truncated vint"))?;
+        let b = *buf
+            .get(*pos)
+            .ok_or_else(|| invalid("rar5: truncated vint"))?;
         *pos += 1;
         v |= u64::from(b & 0x7F) << shift.min(63);
         if b & 0x80 == 0 {
@@ -404,8 +444,16 @@ fn parse_rar5<R: Read>(f: &mut R, start: u64) -> io::Result<Vec<RarRange>> {
         let mut p = 0usize;
         let htype = vint(&hdr, &mut p)?;
         let hflags = vint(&hdr, &mut p)?;
-        let _extra_size = if hflags & 0x01 != 0 { vint(&hdr, &mut p)? } else { 0 };
-        let data_size = if hflags & 0x02 != 0 { vint(&hdr, &mut p)? } else { 0 };
+        let _extra_size = if hflags & 0x01 != 0 {
+            vint(&hdr, &mut p)?
+        } else {
+            0
+        };
+        let data_size = if hflags & 0x02 != 0 {
+            vint(&hdr, &mut p)?
+        } else {
+            0
+        };
 
         match htype {
             2 => {
@@ -591,7 +639,11 @@ mod tests {
         drop(f);
 
         let ranges = parse_ranges(&path).expect("parse_ranges must not error");
-        assert_eq!(ranges.len(), 2, "PROTECT header must not appear as a fake entry");
+        assert_eq!(
+            ranges.len(),
+            2,
+            "PROTECT header must not appear as a fake entry"
+        );
         assert_eq!(ranges[0].data_len, 5, "a.txt PackSize");
         assert_eq!(ranges[1].data_len, 3, "b.txt PackSize");
     }

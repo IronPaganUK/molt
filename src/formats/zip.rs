@@ -25,8 +25,8 @@ pub struct ZipBackend {
 impl ZipBackend {
     pub fn open(path: &Path, password: Option<&str>) -> io::Result<Self> {
         let file = File::open(path)?;
-        let mut zip = ZipArchive::new(file)
-            .map_err(|e| invalid(format!("not a readable zip: {e}")))?;
+        let mut zip =
+            ZipArchive::new(file).map_err(|e| invalid(format!("not a readable zip: {e}")))?;
 
         let count = zip.len();
         let mut order: Vec<(usize, u64, u64, String, u64, bool)> = Vec::with_capacity(count);
@@ -61,7 +61,11 @@ impl ZipBackend {
         let mut entries = Vec::with_capacity(count);
         let mut meta = Vec::with_capacity(count);
         for (idx, start, compressed, name, size, encrypted) in order {
-            entries.push(EntryInfo { is_dir: name.ends_with('/'), name, size });
+            entries.push(EntryInfo {
+                is_dir: name.ends_with('/'),
+                name,
+                size,
+            });
             meta.push((idx, start, compressed, encrypted));
         }
         Ok(Self {
@@ -98,7 +102,17 @@ impl Backend for ZipBackend {
         self.any_encrypted && self.password.is_none()
     }
 
-    fn extract(
+    fn hollowed(&self) -> Vec<bool> {
+        let Ok(h) = File::open(&self.path) else {
+            return vec![false; self.entries.len()];
+        };
+        self.meta
+            .iter()
+            .map(|&(_, start, len, _)| punch::hollowed(&h, start, len).unwrap_or(false))
+            .collect()
+    }
+
+    fn extract_raw(
         &mut self,
         opts: &ExtractOptions,
         on: &mut dyn FnMut(Event),
@@ -139,9 +153,10 @@ impl Backend for ZipBackend {
 
             let result = (|| -> io::Result<()> {
                 let mut entry = match (encrypted, &self.password) {
-                    (false, _) => {
-                        self.zip.by_index(zip_idx).map_err(|e| invalid(e.to_string()))?
-                    }
+                    (false, _) => self
+                        .zip
+                        .by_index(zip_idx)
+                        .map_err(|e| invalid(e.to_string()))?,
                     (true, Some(pw)) => self
                         .zip
                         .by_index_decrypt(zip_idx, pw)
@@ -151,9 +166,8 @@ impl Backend for ZipBackend {
                         return Err(password_error("entry is encrypted; password required"))
                     }
                 };
-                let dest = safe_join(opts.out_dir, entry.name()).ok_or_else(|| {
-                    invalid(format!("unsafe path in archive: {}", entry.name()))
-                })?;
+                let dest = safe_join(opts.out_dir, entry.name())
+                    .ok_or_else(|| invalid(format!("unsafe path in archive: {}", entry.name())))?;
                 if info.is_dir {
                     fs::create_dir_all(&dest)?;
                 } else {
@@ -178,23 +192,33 @@ impl Backend for ZipBackend {
             match result {
                 Ok(()) => {
                     if let Some(h) = &punch_handle {
-                        if punch::punch_hole(h, data_start, compressed).is_ok() && compressed > 0
-                        {
+                        if punch::punch_hole(h, data_start, compressed).is_ok() && compressed > 0 {
                             freed += compressed;
-                            on(Event::Freed { bytes: compressed, indices: vec![i] });
+                            on(Event::Freed {
+                                bytes: compressed,
+                                indices: vec![i],
+                            });
                         }
                     }
                     on(Event::Done { index: i });
                 }
                 Err(e) => {
                     failed += 1;
-                    on(Event::Error { index: i, message: e.to_string() });
+                    on(Event::Error {
+                        index: i,
+                        message: e.to_string(),
+                    });
                 }
             }
         }
 
-        let all_out =
-            opts.molt && failed == 0 && opts.all_selected(self.entries.len());
-        Ok(Summary { failed, resumed, freed, all_out })
+        let all_out = opts.molt && failed == 0 && opts.all_selected(self.entries.len());
+        Ok(Summary {
+            failed,
+            resumed,
+            skipped: 0,
+            freed,
+            all_out,
+        })
     }
 }

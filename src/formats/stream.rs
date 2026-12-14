@@ -59,7 +59,10 @@ impl Read for TrackingReader {
 
 fn decoder(path: &Path, comp: Compression) -> io::Result<(Box<dyn Read>, Arc<AtomicU64>)> {
     let consumed = Arc::new(AtomicU64::new(0));
-    let tr = TrackingReader { inner: File::open(path)?, consumed: Arc::clone(&consumed) };
+    let tr = TrackingReader {
+        inner: File::open(path)?,
+        consumed: Arc::clone(&consumed),
+    };
     let r: Box<dyn Read> = match comp {
         Compression::None => Box::new(tr),
         Compression::Gzip => Box::new(flate2::read::MultiGzDecoder::new(tr)),
@@ -80,7 +83,10 @@ pub fn open(path: &Path, comp: Compression) -> io::Result<Box<dyn Backend>> {
             let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
             stem.to_ascii_lowercase().ends_with(".tar")
                 || matches!(
-                    path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).as_deref(),
+                    path.extension()
+                        .and_then(|e| e.to_str())
+                        .map(str::to_ascii_lowercase)
+                        .as_deref(),
                     Some("tgz" | "tbz2" | "txz" | "tzst")
                 )
         }
@@ -122,7 +128,10 @@ impl StreamBackend {
             let mut ar = tar::Archive::new(r);
             for entry in ar.entries()? {
                 let e = entry.map_err(|e| invalid(format!("tar read failed: {e}")))?;
-                let name = e.path().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+                let name = e
+                    .path()
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .unwrap_or_default();
                 entries.push(EntryInfo {
                     is_dir: e.header().entry_type().is_dir(),
                     size: e.header().size().unwrap_or(0),
@@ -145,22 +154,28 @@ impl StreamBackend {
                 .file_stem()
                 .map(|s| s.to_string_lossy().into_owned())
                 .unwrap_or_else(|| "output".into());
-            entries.push(EntryInfo { name, size, is_dir: false });
+            entries.push(EntryInfo {
+                name,
+                size,
+                is_dir: false,
+            });
         }
 
         let largest = entries.iter().map(|e| e.size).max().unwrap_or(0);
-        Ok(Self { path: path.to_path_buf(), comp, is_tar, entries, archive_size, largest })
+        Ok(Self {
+            path: path.to_path_buf(),
+            comp,
+            is_tar,
+            entries,
+            archive_size,
+            largest,
+        })
     }
 }
 
 /// Punch everything consumed so far that hasn't been punched yet.
 /// Returns the number of bytes freed by this call.
-fn punch_behind(
-    handle: &File,
-    consumed: &AtomicU64,
-    punched: &mut u64,
-    min_step: u64,
-) -> u64 {
+fn punch_behind(handle: &File, consumed: &AtomicU64, punched: &mut u64, min_step: u64) -> u64 {
     let consumed = consumed.load(Ordering::Relaxed);
     if consumed <= *punched || consumed - *punched < min_step {
         return 0;
@@ -191,7 +206,7 @@ impl Backend for StreamBackend {
         true // one continuous stream: all-or-nothing for space freeing
     }
 
-    fn extract(
+    fn extract_raw(
         &mut self,
         opts: &ExtractOptions,
         on: &mut dyn FnMut(Event),
@@ -277,7 +292,10 @@ impl Backend for StreamBackend {
                         }
                         Err(err) => {
                             failed += 1;
-                            on(Event::Error { index, message: err.to_string() });
+                            on(Event::Error {
+                                index,
+                                message: err.to_string(),
+                            });
                         }
                     }
                 }
@@ -285,7 +303,10 @@ impl Backend for StreamBackend {
                     let b = punch_behind(h, &consumed, &mut punched, STEP);
                     if b > 0 {
                         freed += b;
-                        on(Event::Freed { bytes: b, indices: std::mem::take(&mut done_since_punch) });
+                        on(Event::Freed {
+                            bytes: b,
+                            indices: std::mem::take(&mut done_since_punch),
+                        });
                     }
                 }
                 index += 1;
@@ -294,11 +315,23 @@ impl Backend for StreamBackend {
             for i in index..self.entries.len() {
                 if opts.is_selected(i) {
                     failed += 1;
-                    on(Event::Error { index: i, message: "missing from stream".into() });
+                    on(Event::Error {
+                        index: i,
+                        message: "missing from stream".into(),
+                    });
                 }
             }
         } else {
             // Single decompressed file.
+            if !opts.is_selected(0) {
+                return Ok(Summary {
+                    failed: 0,
+                    resumed: 0,
+                    skipped: 0,
+                    freed: 0,
+                    all_out: false,
+                });
+            }
             let mut r = r;
             on(Event::Started { index: 0 });
             let dest = opts.out_dir.join(&self.entries[0].name);
@@ -315,7 +348,10 @@ impl Backend for StreamBackend {
                         let b = punch_behind(h, &consumed, &mut punched, STEP);
                         if b > 0 {
                             freed += b;
-                            on(Event::Freed { bytes: b, indices: vec![] });
+                            on(Event::Freed {
+                                bytes: b,
+                                indices: vec![],
+                            });
                         }
                     }
                 }
@@ -328,7 +364,10 @@ impl Backend for StreamBackend {
                 }
                 Err(e) => {
                     failed += 1;
-                    on(Event::Error { index: 0, message: e.to_string() });
+                    on(Event::Error {
+                        index: 0,
+                        message: e.to_string(),
+                    });
                 }
             }
         }
@@ -339,13 +378,22 @@ impl Backend for StreamBackend {
                 let b = punch_behind(h, &consumed, &mut punched, 1);
                 if b > 0 {
                     freed += b;
-                    on(Event::Freed { bytes: b, indices: std::mem::take(&mut done_since_punch) });
+                    on(Event::Freed {
+                        bytes: b,
+                        indices: std::mem::take(&mut done_since_punch),
+                    });
                 }
             }
         }
 
         let all_out = opts.molt && failed == 0 && full_run;
         // Streams can't resume: there are no per-entry byte ranges to test.
-        Ok(Summary { failed, resumed: 0, freed, all_out })
+        Ok(Summary {
+            failed,
+            resumed: 0,
+            skipped: 0,
+            freed,
+            all_out,
+        })
     }
 }

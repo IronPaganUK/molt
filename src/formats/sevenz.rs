@@ -49,7 +49,9 @@ impl SevenZBackend {
         })?;
         // Encrypted content shows up as an AES coder in a block's chain.
         let encrypted = archive.blocks.iter().any(|b| {
-            b.coders.iter().any(|c| c.encoder_method_id() == EncoderMethod::ID_AES256_SHA256)
+            b.coders
+                .iter()
+                .any(|c| c.encoder_method_id() == EncoderMethod::ID_AES256_SHA256)
         });
 
         let entries: Vec<EntryInfo> = archive
@@ -95,14 +97,20 @@ impl SevenZBackend {
         if start >= end {
             return None;
         }
-        let offset = SIGNATURE_HEADER_SIZE + self.archive.pack_pos() + offsets.get(start).copied()?;
+        let offset =
+            SIGNATURE_HEADER_SIZE + self.archive.pack_pos() + offsets.get(start).copied()?;
         let len: u64 = sizes[start..end].iter().sum();
         Some((offset, len))
     }
 }
 
 fn stream_entry(reader: &mut dyn Read, dest: &Path, buf: &mut [u8]) -> EntryOutcome {
-    let mut out = match dest.parent().map(fs::create_dir_all).transpose().and_then(|_| File::create(dest).map(Some)) {
+    let mut out = match dest
+        .parent()
+        .map(fs::create_dir_all)
+        .transpose()
+        .and_then(|_| File::create(dest).map(Some))
+    {
         Ok(Some(f)) => f,
         _ => {
             // Could not create the destination — drain the entry so the
@@ -158,7 +166,32 @@ impl Backend for SevenZBackend {
         self.encrypted && !self.has_password
     }
 
-    fn extract(
+    fn hollowed(&self) -> Vec<bool> {
+        let n = self.entries.len();
+        let Ok(h) = File::open(&self.path) else {
+            return vec![false; n];
+        };
+        // Blocks are punched whole, so an entry is out when its block is.
+        let blocks: Vec<bool> = (0..self.archive.blocks.len())
+            .map(|b| {
+                self.block_pack_range(b)
+                    .is_some_and(|(off, len)| punch::hollowed(&h, off, len).unwrap_or(false))
+            })
+            .collect();
+        (0..n)
+            .map(|i| {
+                self.archive
+                    .stream_map
+                    .file_block_index
+                    .get(i)
+                    .copied()
+                    .flatten()
+                    .is_some_and(|b| blocks.get(b).copied().unwrap_or(false))
+            })
+            .collect()
+    }
+
+    fn extract_raw(
         &mut self,
         opts: &ExtractOptions,
         on: &mut dyn FnMut(Event),
@@ -185,8 +218,8 @@ impl Backend for SevenZBackend {
         let block_count = self.archive.blocks.len();
         for b in 0..block_count {
             let start = self.archive.stream_map.block_first_file_index[b];
-            let count = BlockDecoder::new(1, b, &self.archive, &password, &mut self.source)
-                .entry_count();
+            let count =
+                BlockDecoder::new(1, b, &self.archive, &password, &mut self.source).entry_count();
             let range: Vec<usize> = (start..start + count).collect();
             range.iter().for_each(|&i| seen[i] = true);
 
@@ -229,8 +262,7 @@ impl Backend for SevenZBackend {
             }
 
             // Split borrows: the decoder needs &archive and &mut source.
-            let decoder =
-                BlockDecoder::new(1, b, &self.archive, &password, &mut self.source);
+            let decoder = BlockDecoder::new(1, b, &self.archive, &password, &mut self.source);
 
             let mut cursor = 0usize;
             let mut block_failed = false;
@@ -264,7 +296,10 @@ impl Backend for SevenZBackend {
                 if is_dir {
                     if let Err(e) = fs::create_dir_all(&dest) {
                         failed += 1;
-                        on(Event::Error { index, message: e.to_string() });
+                        on(Event::Error {
+                            index,
+                            message: e.to_string(),
+                        });
                     } else {
                         extracted_here.push(index);
                         on(Event::Done { index });
@@ -279,13 +314,19 @@ impl Backend for SevenZBackend {
                     }
                     EntryOutcome::WriteFailed(msg) => {
                         failed += 1;
-                        on(Event::Error { index, message: msg });
+                        on(Event::Error {
+                            index,
+                            message: msg,
+                        });
                         Ok(true)
                     }
                     EntryOutcome::DecodeFailed(msg) => {
                         failed += 1;
                         block_failed = true;
-                        on(Event::Error { index, message: msg });
+                        on(Event::Error {
+                            index,
+                            message: msg,
+                        });
                         Ok(false) // abort this block; its stream is broken
                     }
                 }
@@ -320,7 +361,10 @@ impl Backend for SevenZBackend {
                 if let (Some(h), Some((off, len))) = (&punch_handle, self.block_pack_range(b)) {
                     if punch::punch_hole(h, off, len).is_ok() && len > 0 {
                         freed += len;
-                        on(Event::Freed { bytes: len, indices: extracted_here });
+                        on(Event::Freed {
+                            bytes: len,
+                            indices: extracted_here,
+                        });
                     }
                 }
             } else if punch_handle.is_some() && !complete {
@@ -339,24 +383,40 @@ impl Backend for SevenZBackend {
             on(Event::Started { index: i });
             let Some(dest) = safe_join(opts.out_dir, &info.name) else {
                 failed += 1;
-                on(Event::Error { index: i, message: format!("unsafe path in archive: {}", info.name) });
+                on(Event::Error {
+                    index: i,
+                    message: format!("unsafe path in archive: {}", info.name),
+                });
                 continue;
             };
             let r = if info.is_dir {
                 fs::create_dir_all(&dest)
             } else {
-                dest.parent().map(fs::create_dir_all).transpose().map(|_| ()).and_then(|_| File::create(&dest).map(|_| ()))
+                dest.parent()
+                    .map(fs::create_dir_all)
+                    .transpose()
+                    .map(|_| ())
+                    .and_then(|_| File::create(&dest).map(|_| ()))
             };
             match r {
                 Ok(()) => on(Event::Done { index: i }),
                 Err(e) => {
                     failed += 1;
-                    on(Event::Error { index: i, message: e.to_string() });
+                    on(Event::Error {
+                        index: i,
+                        message: e.to_string(),
+                    });
                 }
             }
         }
 
         let all_out = opts.molt && failed == 0 && opts.all_selected(self.entries.len());
-        Ok(Summary { failed, resumed, freed, all_out })
+        Ok(Summary {
+            failed,
+            resumed,
+            skipped: 0,
+            freed,
+            all_out,
+        })
     }
 }
