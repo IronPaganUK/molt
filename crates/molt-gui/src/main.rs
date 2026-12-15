@@ -11,8 +11,8 @@ mod theme;
 mod update;
 
 use eframe::egui::{self, Align, Color32, Layout, RichText, Sense, Stroke, Vec2};
-use molt::formats::{self, EntryInfo, Event, Existing};
-use molt::util::{fresh_dir, human};
+use molt_core::formats::{self, EntryInfo, Event, Existing};
+use molt_core::util::{fresh_dir, human};
 use std::fs;
 use std::path::{Path, PathBuf};
 use theme::dim;
@@ -513,7 +513,7 @@ impl MoltApp {
             }
             let mut paths: Vec<PathBuf> = indices
                 .iter()
-                .filter_map(|&i| molt::util::safe_join(&tmp, &self.entries[i].name))
+                .filter_map(|&i| molt_core::util::safe_join(&tmp, &self.entries[i].name))
                 .filter(|p| p.exists())
                 .collect();
             paths.dedup();
@@ -995,7 +995,7 @@ impl MoltApp {
                 ui.close_menu();
             }
             ui.separator();
-            ui.label(dim(format!("Molt {}", molt::VERSION)).small());
+            ui.label(dim(format!("Molt {}", env!("CARGO_PKG_VERSION"))).small());
         });
     }
 

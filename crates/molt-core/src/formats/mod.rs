@@ -29,7 +29,9 @@ use crate::util::safe_join;
 /// One entry as shown to the user (listing order == event index space).
 #[derive(Clone, Debug)]
 pub struct EntryInfo {
+    /// Path inside the archive, with `/` separators.
     pub name: String,
+    /// Uncompressed size in bytes.
     pub size: u64,
     pub is_dir: bool,
 }
@@ -68,7 +70,10 @@ pub enum Existing {
     Replace,
 }
 
+/// What to extract, where to, and how.
 pub struct ExtractOptions<'a> {
+    /// Folder to extract into. Created if it doesn't exist; entries can
+    /// never be written outside it.
     pub out_dir: &'a Path,
     /// Per-entry selection, parallel to `entries()`. `None` = everything.
     pub selected: Option<&'a [bool]>,
@@ -88,19 +93,25 @@ impl ExtractOptions<'_> {
     }
 }
 
+/// The result of an extraction.
 pub struct Summary {
+    /// Entries that failed (each one also sent an [`Event::Error`]).
     pub failed: usize,
     /// Entries skipped because an earlier run already extracted and
     /// hollowed them.
     pub resumed: usize,
     /// Entries left alone because a file was already at their destination.
     pub skipped: usize,
+    /// Bytes of archive data given back to the file system.
     pub freed: u64,
     /// True when every entry in the archive is out and verified and the
     /// caller may delete the hollow shell (only ever true in molt mode).
     pub all_out: bool,
 }
 
+/// An open archive of one format. Get one from [`open`] or
+/// [`open_with_password`], then call `extract` on it (the method on
+/// `dyn Backend`, which honours [`ExtractOptions::existing`]).
 pub trait Backend {
     /// Short format name: "zip", "7z", "rar", "tar.gz", …
     fn kind(&self) -> &'static str;

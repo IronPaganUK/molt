@@ -36,7 +36,7 @@ fn main() {
             );
 
             let mut res = winresource::WindowsResource::new();
-            res.set_icon("assets/molt.ico")
+            res.set_icon(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/molt.ico"))
                 .set_manifest(&manifest)
                 .set("ProductName", "Molt")
                 .set(

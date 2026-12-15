@@ -8,8 +8,8 @@
 //! Multiple archives can be given at once ("group molt"): they're molted
 //! one after another, each consumed on success.
 
-use molt::formats::{self, Event, Existing};
-use molt::util::{fresh_dir, human};
+use molt_core::formats::{self, Event, Existing};
+use molt_core::util::{fresh_dir, human};
 
 use std::env;
 use std::fs;
@@ -17,7 +17,7 @@ use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::exit;
 
-const VERSION: &str = molt::VERSION;
+const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 struct Options {
     archives: Vec<PathBuf>,

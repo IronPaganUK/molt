@@ -25,4 +25,4 @@ jobs:
         run: cargo test --release --locked
       - name: Build GUI (Windows)
         if: runner.os == 'Windows'
-        run: cargo build --release --locked --features gui
+        run: cargo build --release --locked -p molt-gui

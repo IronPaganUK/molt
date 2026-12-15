@@ -1,0 +1,30 @@
+[package]
+name = "molt-core"
+# Its own version, separate from the app. No API breaks in hotfixes.
+version = "1.1.1"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Extract zip, 7z, rar and tar archives while freeing the archive's disk space as each file comes out."
+readme = "README.md"
+keywords = ["archive", "extract", "zip", "7z", "rar"]
+categories = ["compression", "filesystem"]
+
+[dependencies]
+zip = { version = "9.9", default-features = false, features = ["deflate-flate2", "bzip2", "aes-crypto"] }
+sevenz-rust2 = { version = "0.21.3", default-features = false, features = ["aes256", "bzip2", "deflate", "ppmd", "zstd"] }
+unrar = "0.5.8"
+tar = "0.4.46"
+flate2 = "1.1.9"
+xz2 = { version = "0.1.7", features = ["static"] }
+zstd = "0.13.3"
+bzip2 = "0.6.1"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.52", features = ["Win32_Foundation", "Win32_System_IO", "Win32_System_Ioctl", "Win32_Storage_FileSystem"] }
+
+[dev-dependencies]
+tempfile = "3.27.0"

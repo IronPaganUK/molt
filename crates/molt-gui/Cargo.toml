@@ -1,0 +1,39 @@
+[package]
+name = "molt-gui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+build = "build.rs"
+publish = false
+description = "The Molt app: extract archives without doubling your disk usage."
+
+[dependencies]
+molt-core = { path = "../molt-core", version = "1.1.1" }
+eframe = "0.29"
+egui_extras = "0.29"
+rfd = "0.15"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.52", features = ["Win32_UI_Shell"] }
+winreg = "0.56.0"
+windows = { version = "0.58", features = [
+    "implement",
+    "Win32_Foundation",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Ole",
+    "Win32_System_Memory",
+    "Win32_System_SystemServices",
+    "Win32_UI_Shell",
+    "Win32_System_DataExchange",
+] }
+windows-core = "0.58"
+# In-app self-updater (Windows only).
+ureq = "2"
+serde_json = "1"
+self-replace = "1"
+sha2 = "0.10"
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"

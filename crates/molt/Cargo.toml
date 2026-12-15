@@ -1,0 +1,16 @@
+[package]
+name = "molt"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+build = "../molt-gui/build.rs"
+publish = false
+description = "Extract archives without doubling your disk usage — the archive sheds its skin as files emerge."
+
+[dependencies]
+molt-core = { path = "../molt-core", version = "1.1.1" }
+rpassword = "7.5.4"
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"

@@ -34,26 +34,22 @@ impl ZipBackend {
         let mut any_encrypted = false;
         for i in 0..count {
             let entry = zip.by_index_raw(i).map_err(|e| invalid(e.to_string()))?;
+            // Opening the raw entry reads its local header, so this is set.
+            let data_start = entry
+                .data_start()
+                .ok_or_else(|| invalid(format!("zip entry {i}: data offset unknown")))?;
+            let name = entry.name().map_err(|e| invalid(e.to_string()))?.into_owned();
+            any_encrypted |= entry.encrypted();
             order.push((
                 i,
-                entry.data_start(),
+                data_start,
                 entry.compressed_size(),
-                entry.name().to_string(),
+                name,
                 entry.size(),
-                false,
+                entry.encrypted(),
             ));
             total_compressed += entry.compressed_size();
             largest = largest.max(entry.size());
-        }
-        // The 0.6 zip crate has no public encrypted-flag accessor; probing
-        // by_index errors with a distinct message for encrypted entries.
-        for rec in order.iter_mut() {
-            if let Err(zip::result::ZipError::UnsupportedArchive(msg)) = zip.by_index(rec.0) {
-                if msg.contains("Password") {
-                    rec.5 = true;
-                    any_encrypted = true;
-                }
-            }
         }
         // On-disk order → freed space is a contiguous wave behind the cursor.
         order.sort_by_key(|&(_, start, _, _, _, _)| start);
@@ -157,17 +153,20 @@ impl Backend for ZipBackend {
                         .zip
                         .by_index(zip_idx)
                         .map_err(|e| invalid(e.to_string()))?,
-                    (true, Some(pw)) => self
-                        .zip
-                        .by_index_decrypt(zip_idx, pw)
-                        .map_err(|e| invalid(e.to_string()))?
-                        .map_err(|_| password_error("wrong password"))?,
+                    (true, Some(pw)) => {
+                        self.zip.by_index_decrypt(zip_idx, pw).map_err(|e| match e {
+                            zip::result::ZipError::InvalidPassword => {
+                                password_error("wrong password")
+                            }
+                            e => invalid(e.to_string()),
+                        })?
+                    }
                     (true, None) => {
                         return Err(password_error("entry is encrypted; password required"))
                     }
                 };
-                let dest = safe_join(opts.out_dir, entry.name())
-                    .ok_or_else(|| invalid(format!("unsafe path in archive: {}", entry.name())))?;
+                let dest = safe_join(opts.out_dir, &info.name)
+                    .ok_or_else(|| invalid(format!("unsafe path in archive: {}", info.name)))?;
                 if info.is_dir {
                     fs::create_dir_all(&dest)?;
                 } else {

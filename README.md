@@ -2,32 +2,29 @@
 
 **Extract archives without doubling your disk usage.**
 
-Extracting a 100 GB game normally needs ~200 GB free: the archive *plus* the extracted files. Molt consumes the archive as it extracts — each file's compressed bytes are freed from disk the moment that file is safely out. Peak space needed drops from *archive + contents* to roughly *archive + one file*.
+Normally, unpacking a 100 GB game needs about 200 GB free: room for the archive and room for everything inside it. Molt frees up the archive as it goes. As soon as a file has been extracted and checked, the space it took up inside the archive is given back, so at its peak Molt only needs room for the archive plus one file.
 
 <p align="center"><img src="docs/images/overview.png" alt="Molt with a game backup open: eight files listed with their sizes, the destination folder, and the Keep archive / Consume archive switch" width="880"></p>
 
 ```
-$ molt game.zip
-
-molt 0.1.0
-archive     : game.zip (492.8 MiB)
-entries     : 5
-extracted   : 648.4 MiB total
-peak needed : ~654.9 MiB   (classic extraction: 1.1 GiB)
+$ molt game-backup.zip
 
 Molt will CONSUME this archive as it extracts (no undo).
-Each entry is CRC-verified before its bytes are freed.
+Entries are verified before their bytes are freed, where the
+format carries a checksum.
 Proceed? [y/N] y
-
-[   1/5] data/big1.txt  (123.2 MiB freed)
-[   2/5] data/big3.txt  (246.4 MiB freed)
+archive     : game-backup.zip (zip, 1.4 GiB)
+extracted   : 1.8 GiB total
+[   1/8] Game.exe  (37.1 MiB freed)
+[   2/8] Data/levels/act1.pak  (278.6 MiB freed)
 ...
-done in 5.2s — 648.4 MiB extracted, archive consumed.
+[   8/8] Saves/slot1.sav  (1.4 GiB freed)
+done in 7.9s — 1.8 GiB extracted, 1.4 GiB freed, archive consumed.
 ```
 
 ## What it looks like
 
-**Watch the archive shed its skin.** Each file turns green as it's verified and its space is given back, and the reclaimed counter climbs. When the last file is out, the archive is gone:
+Each file turns green once it's been checked and its space handed back, and the "reclaimed" counter goes up as it goes. When the last file is out, the archive is deleted.
 
 <p align="center"><img src="docs/images/molt.png" alt="Clicking Extract & consume, confirming, then each file in the list turning to Extracted · freed while the progress bar fills and the reclaimed counter climbs to 1.4 GiB" width="880"></p>
 
@@ -37,24 +34,24 @@ done in 5.2s — 648.4 MiB extracted, archive consumed.
 | **Molt here, from the right-click menu** | **Start screen** |
 | <img src="docs/images/molt-here.png" alt="The small Molt here dialog: 24 files will be extracted to the folder next to the archive"> | <img src="docs/images/empty.png" alt="Molt's start screen: drop an archive here, or open one"> |
 
-<sub>Screenshots use demo archives.</sub>
+<sub>The screenshots use demo archives.</sub>
 
 ## Download
 
 From the [latest release](../../releases/latest):
 
-- **Windows**: `molt-<version>-windows-x86_64.exe` — the Molt app as a single portable executable, no install needed. SmartScreen may warn on first run because the binary is unsigned; click **More info → Run anyway**.
-- **Linux**: `molt-<version>-linux-x86_64.tar.gz` — the CLI.
+- **Windows:** `molt-<version>-windows-x86_64.exe`. This is the Molt app, a single file that runs without installing. Windows SmartScreen may warn you the first time because the file isn't signed yet; click **More info**, then **Run anyway**.
+- **Linux:** `molt-<version>-linux-x86_64.tar.gz`, the command-line version.
 
-(The Windows CLI isn't shipped as a release file — build it with `cargo build --release` if you want it.)
+There's no ready-made Windows command-line build. If you want one, build it with `cargo build --release`.
 
-Releases are built automatically by GitHub Actions when a `v*` tag is pushed; the SHA-256 of each file is printed in the release notes.
+Every release is built by GitHub Actions when a version tag is pushed, and the release notes list each file's SHA-256.
 
 ### Checksums & VirusTotal
 
-Verify a download: `Get-FileHash <file>` (Windows) or `sha256sum <file>` (Linux) and compare against the hash in the release notes. A file's VirusTotal report lives at `virustotal.com/gui/file/<sha-256>`.
+To check a download, run `Get-FileHash <file>` on Windows or `sha256sum <file>` on Linux and compare the result with the hash in the release notes. Each file's VirusTotal report is at `virustotal.com/gui/file/<sha-256>`.
 
-> **Antivirus false positives.** Microsoft Defender's machine-learning heuristic (`Trojan:Win32/Wacatac.B!ml` and similar `!ml` verdicts) sometimes flags the Windows build. This is a false positive, and it's an *expected* one: molt's core job — zeroing a file's bytes on disk and then deleting it — looks behaviorally like a wiper to a naive classifier, and the binary is unsigned, which compounds it. The signal that it's benign: only the ML engine flags it, never the signature-based scanners, and every release is built in the open by GitHub Actions from the public source (the tag's Actions log shows the exact build, and the published SHA-256 lets you confirm your download is that byte-for-byte). If you want zero doubt, build it yourself with `cargo build --release --features gui` and check the hash. Reports are submitted to Microsoft for whitelisting as they appear; proper code-signing (the durable fix) is planned.
+> **Antivirus warnings.** Microsoft Defender sometimes flags the Windows build as `Trojan:Win32/Wacatac.B!ml` or a similar `!ml` result. It's a false positive. Molt clears out parts of a file and then deletes it, which looks suspicious to an automated guess, and the exe isn't signed yet, which doesn't help. Only Defender's machine-learning check flags it; the normal signature scans don't. Every release is built in public by GitHub Actions from this code, and the SHA-256 lets you check that your download is that exact build. If you'd rather be sure, build it yourself with `cargo build --release -p molt-gui` and compare. I report each one to Microsoft, and code signing, which should stop it, is planned.
 
 <!-- Per release: copy each file's hash from the release notes into the
      SHA-256 column below, and put the same hash into the VirusTotal link.
@@ -120,7 +117,7 @@ Verify a download: `Get-FileHash <file>` (Windows) or `sha256sum <file>` (Linux)
 | `molt-7.3.2-windows-x86_64.exe` | `bacc2a6f8a2e9cbbd76d12c886a0392beae96cde761356b0728b1e5ca11ca1a3` | [report](https://www.virustotal.com/gui/file/bacc2a6f8a2e9cbbd76d12c886a0392beae96cde761356b0728b1e5ca11ca1a3) |
 | `molt-7.3.2-linux-x86_64.tar.gz` | `6c5b5877bfcbe2cc2ed7cae4ecd0b4108d3efbfada92a812eda00b6ff15ac2f5` | [report](https://www.virustotal.com/gui/file/6c5b5877bfcbe2cc2ed7cae4ecd0b4108d3efbfada92a812eda00b6ff15ac2f5) |
 
-**v7.3.1** — the Windows build shows the Defender ML false positive described above; reported to Microsoft.
+**v7.3.1** (Defender flags this Windows build, see above. Reported to Microsoft.)
 
 | File | SHA-256 | VirusTotal |
 |---|---|---|
@@ -145,67 +142,67 @@ Verify a download: `Get-FileHash <file>` (Windows) or `sha256sum <file>` (Linux)
 
 ## Supported formats
 
-| Format | Freed | Verified before freeing |
+| Format | Space freed | Checked before freeing |
 |---|---|---|
-| **zip** | per entry | CRC32 per entry |
-| **7z** (incl. solid) | per solid block, once all its entries are out | CRC32 per entry |
-| **rar** (4 & 5, incl. solid) | per entry's packed range | CRC per entry (via unrar) |
-| **tar**, **tar.gz/tgz**, **tar.bz2**, **tar.xz**, **tar.zst** | behind the read cursor as the stream is consumed | compression-layer checks only — tar has no per-file CRC |
-| bare **.gz / .bz2 / .xz / .zst** | behind the read cursor | compression-layer checks only |
+| **zip** | after each file | CRC32 for each file |
+| **7z** (including solid) | after each solid block, once all its files are out | CRC32 for each file |
+| **rar** (4 and 5, including solid) | after each file | CRC for each file (checked by unrar) |
+| **tar**, **tar.gz/tgz**, **tar.bz2**, **tar.xz**, **tar.zst** | as the stream is read | only the compression format's own checks, as tar has no per-file checksum |
+| plain **.gz / .bz2 / .xz / .zst** | as the stream is read | only the compression format's own checks |
 
-Formats are detected by content, not extension. Notes:
+Formats are recognised by their contents, not their file extension. A few things to know:
 
-- **Solid archives** (solid rar, multi-entry 7z blocks, all tar streams) decompress front-to-back, which is exactly the access pattern hole punching wants — but partial extraction can't free space, because later entries need the earlier compressed bytes. Molt tells you when that's the case and extracts without freeing.
-- **Encrypted archives are supported**: zip (ZipCrypto and AES), 7z (including encrypted headers), and rar. The CLI prompts for the password (or takes `--password`); the GUI shows a password dialog. Nothing is ever freed on a wrong password — entries fail verification before any punching. One limit: for **header-encrypted rar** the entry offsets can't be mapped, so space isn't freed incrementally *during* extraction — but the archive is still consumed (deleted) once every file is safely out, same as any other molt run.
-- **Multi-volume rar** archives are not supported.
-- Listing a tar stream requires one decompression pass, so opening a huge `.tar.gz` takes a moment before extraction starts.
+- **Solid archives** (solid rar, 7z blocks holding several files, and all tar streams) have to be unpacked from start to finish. That suits Molt fine, but if you only pick some of the files, no space can be freed, because the later files depend on the earlier compressed data. Molt tells you when that happens and extracts without freeing anything.
+- **Password-protected archives work**: zip (ZipCrypto and AES), 7z (including encrypted file lists) and rar. The command line asks for the password (or takes `--password`), and the app shows a password box. A wrong password never frees anything, because the files fail their check first. One exception: in a rar archive whose file list is encrypted, Molt can't tell where each file sits, so it can't free space as it goes. It still deletes the archive once every file is safely out.
+- **Multi-part rar** archives aren't supported.
+- Listing a tar stream means decompressing it once, so a big `.tar.gz` takes a moment to open.
 
 ## How it works
 
-Molt does **not** rewrite the archive (that would need extra space). Instead it uses filesystem *hole punching*: after an entry is extracted and its CRC32 verified, Molt tells the OS to deallocate the blocks backing that entry's compressed bytes inside the archive file.
+Molt doesn't rewrite the archive, since that would need extra space. It uses a file system feature called *hole punching*: once a file has been extracted and its checksum matches, Molt asks the operating system to release the disk space behind that file's compressed data inside the archive.
 
 - **Linux** (ext4, XFS, Btrfs, tmpfs): `fallocate(FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE)`
 - **Windows** (NTFS): `FSCTL_SET_SPARSE` + `FSCTL_SET_ZERO_DATA`
 
-The archive's logical size never changes (so the zip reader keeps working), but its physical footprint shrinks entry by entry. When everything is out, the hollow shell is deleted.
+The archive keeps its size on paper, so it can still be read, but the space it really takes up shrinks with each file. When everything is out, the empty archive is deleted.
 
-Entries are extracted in **on-disk order** (not directory order), so freed space forms a contiguous wave behind the read cursor.
+Files are extracted in the order they're stored on disk rather than the order they're listed in, so the freed space builds up from the start of the archive.
 
-## Safety model
+## Safety
 
-Molt is deliberately destructive — that's the point — but it never frees bytes it hasn't verified:
+Molt deletes your archive, that's what it's for, but it never frees anything it hasn't checked first:
 
-1. An entry is streamed out to disk in full.
-2. The format's checksum must pass (a mismatch aborts *before* any punching of that entry) — CRC32 per entry for zip/7z/rar.
-3. Only then is the entry's compressed range punched.
+1. A file is written out to disk in full.
+2. Its checksum has to match (CRC32 for each file in zip, 7z and rar). If it doesn't, nothing is freed for that file.
+3. Only then is that file's compressed data released.
 
-If extraction fails midway, everything already extracted is intact and verified; the remaining entries are still intact inside the (partially hollowed) archive, and Molt can be re-run on it. **Resume is automatic**: entries whose bytes were already punched out are recognized (their byte range in the archive is nothing but holes and zeros — no valid compressed data looks like that) and skipped, the remaining entries are extracted, and if that completes the job the hollow shell is deleted. Works for zip and rar (per entry) and 7z (per solid block); tar streams can't resume. What you *cannot* do is get back the archive as a shareable file. Use `--keep` for a normal non-destructive extraction.
+If something goes wrong halfway, everything already extracted is complete and checked, and the rest is still inside the part-emptied archive. Run Molt on it again: it spots the files that were already freed (their part of the archive is nothing but empty space), skips them, extracts the rest, and deletes the archive once it's done. This works for zip and rar (per file) and 7z (per solid block), but not for tar streams. What you can't get back is the original archive as a file to share. Use `--keep` if you want a normal extraction that leaves the archive alone.
 
-Two format-specific caveats:
+Two things to watch for:
 
-- **tar streams** (and bare .gz/.xz/…) carry no per-file checksum, so Molt frees bytes behind the read cursor as files are written out. Files already extracted are always intact, but a corrupt stream is only detected when the decompressor trips over it.
-- **Solid archives** interrupted mid-run: entries after the failure point may be undecodable, because decoding them needs earlier (already punched) bytes. Molt only punches solid data when everything is being extracted in one pass.
+- **tar streams** (and plain .gz/.xz/…) don't have a checksum for each file, so Molt frees space behind what it has read so far. Files already extracted are always complete, but a corrupt stream is only noticed when the decompressor reaches the bad part.
+- **Solid archives** that stop partway: files after the failure point may not be recoverable, because decoding them needs earlier data that's already been freed. That's why Molt only frees solid data when it's extracting everything in one go.
 
-**Not supported:** FAT32/exFAT (no sparse file support — common on USB sticks and SD cards). Molt's `prepare` step fails cleanly there.
+**Not supported:** FAT32 and exFAT drives, which are common on USB sticks and SD cards, because they can't free part of a file. Molt stops with an error before it starts.
 
 ## The app (molt-gui)
 
-Molt ships as **one portable executable** — no installer, no runtime, nothing for the user to build. Double-click it (or right-click a zip → Open with Molt) and you get a 7-Zip-style window:
+On Windows, Molt is a single exe with no installer and nothing else to download. Open it, or right-click an archive and choose **Open with Molt**:
 
-- Open an archive with **Open archive…** (Ctrl+O), by dropping it onto the window, or "Open with…"
-- Contents listed with sizes; tick what you want (the header checkbox selects all or none, clicking a row ticks it)
-- Pick where it goes under **Extract to**, and a mode: **Keep archive** (classic extraction) or **Consume archive** (the archive is freed as files come out)
-- The main button says what will happen: **Extract**, or an orange **Extract & consume** with a clear "no undo" confirmation
-- Live status per file (`Extracting… / ✔ Extracted · freed / ✔ Extracted / ✖ Failed`) and a running "X reclaimed" counter
-- When the whole archive has been extracted and verified, the hollow shell is deleted
-- **Drag a row into Explorer** to copy that file out without consuming anything
-- **Settings → Add "Open with Molt" and "Molt here"** puts Molt in the right-click menu for archives (equivalent to `molt-gui --register`; per-user, no admin needed)
-- **"Molt here"** skips the file browser entirely: a small warning dialog, then it just extracts and consumes the archive. No listing, no toggles — the whole point is that it's already decided.
-- **Settings → Check for updates** — Molt updates itself. It checks the latest GitHub release, and if there's a newer version, downloads it, **verifies the download's SHA-256 against the hash in the release notes** before touching anything, replaces the running executable in place, and restarts. Because it swaps the exe at the same path, your right-click integration keeps working — no re-register. The check is a single request to GitHub's public API and only happens when you click it; nothing phones home on its own. (Windows only.)
+- Open an archive with **Open archive…** (Ctrl+O), by dropping it on the window, or with "Open with…".
+- See what's inside and untick anything you don't want. The checkbox at the top ticks or unticks everything, and clicking a row ticks it.
+- Choose where the files go under **Extract to**, and pick **Keep archive** (a normal extraction) or **Consume archive** (the archive is freed as the files come out).
+- The main button tells you what will happen: **Extract**, or an orange **Extract & consume**, which asks you to confirm first because there's no undo.
+- Each file shows how it's getting on (`Extracting… / ✔ Extracted · freed / ✔ Extracted / ✖ Failed`), and a counter shows how much space you've got back.
+- Once everything has been extracted and checked, the empty archive is deleted.
+- **Drag a file into Explorer** to copy it out without consuming anything.
+- **Settings → Add "Open with Molt" and "Molt here"** adds Molt to the right-click menu for archives (the same as running `molt-gui --register`). It's only for your user account and doesn't need admin rights.
+- **Molt here** skips the file list: a small confirmation box, then it extracts and consumes the archive.
+- **Settings → Check for updates** updates Molt for you. It looks at the latest GitHub release, and if there's a newer version it downloads it, checks its SHA-256 against the one in the release notes, swaps it in and restarts. The exe stays in the same place, so the right-click menu keeps working. It only checks when you click it and doesn't send anything anywhere else. (Windows only.)
 
-Extraction runs on a background thread; each file is CRC-verified before its bytes are punched, same as the CLI.
+Extraction runs in the background, and every file is checked before its space is freed, the same as on the command line.
 
-Build it with `cargo build --release --features gui` → `molt-gui` (~6 MB). The plain `cargo build --release` gives the 460 KB CLI.
+To build it yourself, `cargo build --release -p molt-gui` gives you `molt-gui` (about 6 MB). Plain `cargo build --release` gives the 460 KB command-line tool.
 
 ## Usage
 
@@ -218,42 +215,65 @@ molt <archive>... [OPTIONS]
   -n, --dry-run        Show the space profile without extracting
   -y, --yes            Skip the confirmation prompt (never blocks on input)
   -p, --password <PW>  Password for encrypted zip/7z/rar (prompted if omitted)
+  -e, --existing <WHAT>
+                       Files already in the destination: skip, replace, or
+                       new (extract into a new folder). Default: ask, or
+                       skip when it can't ask (-y or no terminal)
 ```
 
-Give it several archives (`molt a.zip b.7z c.rar`) and it molts them one after another with a single confirmation, then prints a summary. A password that works is tried on the next archive too.
+You can give it several archives at once (`molt a.zip b.7z c.rar`). It asks once, molts them one after another and prints a summary at the end. If a password works for one archive, it's tried on the next one too.
 
 ## Building
 
 ```
 cargo build --release                  # CLI (Linux/macOS/Windows)
-cargo build --release --features gui   # + the GUI (Windows-focused)
+cargo build --release -p molt-gui      # the GUI (Windows-focused)
 cargo test --release                   # round-trip tests for the backends
 ```
 
-Needs a C/C++ compiler for the bundled unrar, liblzma, and zstd (MSVC on Windows, gcc/g++ on Linux). CI builds and tests every push on Linux and Windows; pushing a `v*` tag builds and publishes release binaries automatically.
+You'll need a C/C++ compiler for the bundled unrar, liblzma and zstd (MSVC on Windows, gcc/g++ on Linux). Every push is built and tested on Linux and Windows, and pushing a version tag builds and publishes a release.
+
+The code is split into three crates:
+
+- `crates/molt-core`: the extraction engine (formats, freeing space, events). No GUI dependencies.
+- `crates/molt`: the command-line tool.
+- `crates/molt-gui`: the Windows app.
+
+There's also a slow test that builds and molts a real 4.5 GiB zip64 archive. It needs about 10 GB free, so it only runs when asked: `cargo test --release -- --ignored zip64_over_4gib`.
+
+## Using molt-core in your own code
+
+If you only want the extraction engine, depend on `molt-core`. It pulls in none of the GUI. It has its own version number, separate from the app, and hotfix releases never break its API.
+
+```toml
+[dependencies]
+molt-core = { git = "https://github.com/IronPaganUK/molt", tag = "molt-core-v1.1.1" }
+```
+
+See [crates/molt-core/README.md](crates/molt-core/README.md) for an example.
 
 ## Roadmap
 
-- [x] **RAR / 7z support** — plus tar.gz/bz2/xz/zst and bare compressed files; solid archives decompress front-to-back, which is exactly the access pattern hole punching wants
-- [x] **Intra-entry punching** — stream formats (tar.*, bare .gz/…) punch behind the read cursor as the stream is consumed
-- [x] **Drag files OUT of the window** into Explorer — drag any row; the file is extracted to a temp copy and handed to OLE as a normal file drag (archive untouched)
-- [x] **Resume support** — a partially hollowed archive is detected on re-run: already-freed entries are skipped, the rest are extracted, and the shell is deleted once everything is out (zip/rar per entry, 7z per block)
-- [x] **Shell integration** — `molt-gui --register` (or the ⚙ menu) adds "Open with Molt" and "Molt here" to the Explorer right-click menu for all supported archive types; per-user registry only, `--unregister` removes it
+- [x] **RAR and 7z**, plus tar.gz/bz2/xz/zst and plain compressed files
+- [x] **Freeing space inside streams**: tar and plain .gz/… files are freed as they're read
+- [x] **Drag files out** of the window into Explorer (the archive is left alone)
+- [x] **Resume**: run Molt again on a part-emptied archive and it carries on where it stopped
+- [x] **Right-click menu**: "Open with Molt" and "Molt here" for all supported archive types, added from Settings or with `molt-gui --register` (`--unregister` removes them)
 
 ## Versioning
 
-`major.minor.hotfix` — e.g. **7.1.1**:
+`major.minor.hotfix`, for example **9.2.1**:
 
-- **major**: big feature drops, redesigns
+- **major**: big new features or redesigns
 - **minor**: small features and tweaks
-- **hotfix**: bug fixes only (starts at 1)
+- **hotfix**: bug fixes only
 
-Release tags match `Cargo.toml`'s version exactly (`v7.1.1`).
+Each part starts at 1. Release tags match the version in `Cargo.toml` exactly (`v9.2.1`).
 
 ## Name
 
-An animal molts by shedding its shell as the new form emerges. Same thing here: the files emerge, the archive shell disappears behind them.
+Animals molt by shedding their old skin or shell as they grow. Molt does the same to an archive: the files come out, and the shell they came in disappears behind them.
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT. See [LICENSE](LICENSE).

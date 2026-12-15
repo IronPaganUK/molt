@@ -1,7 +1,7 @@
 //! Round-trip tests: build an archive, molt it, verify the payload came out
 //! intact and the archive was consumed (or kept, when that's the contract).
 
-use molt::formats::{self, Event, ExtractOptions};
+use molt_core::formats::{self, Event, ExtractOptions};
 use std::fs;
 use std::io::Write;
 use std::path::Path;
@@ -48,12 +48,99 @@ fn extract_all(archive: &Path, out_dir: &Path, molt_mode: bool) -> formats::Summ
 
 fn make_zip(path: &Path) {
     let mut w = zip::ZipWriter::new(fs::File::create(path).unwrap());
-    let opts = zip::write::FileOptions::default();
+    let opts = zip::write::SimpleFileOptions::default();
     for (name, data) in payload() {
         w.start_file(name, opts).unwrap();
         w.write_all(&data).unwrap();
     }
     w.finish().unwrap();
+}
+
+#[test]
+fn zip64_headers_roundtrip() {
+    // Forces zip64 extra fields on small files, so the zip64 code paths run
+    // on every test run without needing gigabytes of disk.
+    let dir = tempfile::tempdir().unwrap();
+    let archive = dir.path().join("t.zip");
+    let out = dir.path().join("out");
+    let mut w = zip::ZipWriter::new(fs::File::create(&archive).unwrap());
+    let opts = zip::write::SimpleFileOptions::default().large_file(true);
+    for (name, data) in payload() {
+        w.start_file(name, opts).unwrap();
+        w.write_all(&data).unwrap();
+    }
+    w.finish().unwrap();
+
+    let summary = extract_all(&archive, &out, true);
+    assert_eq!(summary.failed, 0);
+    assert!(summary.all_out);
+    assert!(!archive.exists());
+    verify_out(&out);
+}
+
+/// Fills `buf` with the next chunk of a repeatable pseudo-random stream.
+fn fill_stream(state: &mut u64, buf: &mut [u8]) {
+    for chunk in buf.chunks_mut(8) {
+        *state ^= *state << 13;
+        *state ^= *state >> 7;
+        *state ^= *state << 17;
+        chunk.copy_from_slice(&state.to_le_bytes()[..chunk.len()]);
+    }
+}
+
+/// A real zip64 archive: one entry over 4 GiB, and entries after it that
+/// start past the 4 GiB mark. Needs about 10 GB of free disk, so it only
+/// runs when asked: `cargo test --release -- --ignored zip64_over_4gib`.
+#[test]
+#[ignore]
+fn zip64_over_4gib_roundtrip() {
+    const BIG: u64 = (4 << 30) + (512 << 20); // 4.5 GiB
+    const CHUNK: usize = 8 << 20;
+    let dir = tempfile::tempdir().unwrap();
+    let archive = dir.path().join("big.zip");
+    let out = dir.path().join("out");
+
+    let mut w = zip::ZipWriter::new(std::io::BufWriter::new(fs::File::create(&archive).unwrap()));
+    let stored = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Stored)
+        .large_file(true);
+    w.start_file("big.bin", stored).unwrap();
+    let mut state = 0x9E3779B97F4A7C15u64;
+    let mut buf = vec![0u8; CHUNK];
+    let mut left = BIG;
+    while left > 0 {
+        let n = left.min(CHUNK as u64) as usize;
+        fill_stream(&mut state, &mut buf[..n]);
+        w.write_all(&buf[..n]).unwrap();
+        left -= n as u64;
+    }
+    for (name, data) in payload() {
+        w.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+        w.write_all(&data).unwrap();
+    }
+    w.finish().unwrap();
+    assert!(fs::metadata(&archive).unwrap().len() > BIG);
+
+    let summary = extract_all(&archive, &out, true);
+    assert_eq!(summary.failed, 0);
+    assert!(summary.all_out, "zip64 archive should be fully consumable");
+    assert!(summary.freed >= BIG);
+    assert!(!archive.exists());
+    verify_out(&out);
+
+    let mut got = std::io::BufReader::new(fs::File::open(out.join("big.bin")).unwrap());
+    let mut state = 0x9E3779B97F4A7C15u64;
+    let mut want = vec![0u8; CHUNK];
+    let mut have = vec![0u8; CHUNK];
+    let mut left = BIG;
+    while left > 0 {
+        let n = left.min(CHUNK as u64) as usize;
+        fill_stream(&mut state, &mut want[..n]);
+        std::io::Read::read_exact(&mut got, &mut have[..n]).unwrap();
+        assert!(want[..n] == have[..n], "big.bin differs at offset {}", BIG - left);
+        left -= n as u64;
+    }
+    assert_eq!(fs::metadata(out.join("big.bin")).unwrap().len(), BIG);
 }
 
 fn make_tar_gz(path: &Path) {

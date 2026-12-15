@@ -2,7 +2,7 @@
 //! all created with 7-Zip using the password "molt123". Fixtures contain
 //! f1.txt (200×"secret payload alpha") and f2.txt (150×"secret payload beta").
 
-use molt::formats::{self, ExtractOptions};
+use molt_core::formats::{self, ExtractOptions};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -90,7 +90,7 @@ fn plain_archives_do_not_ask_for_password() {
     let archive = dir.path().join("plain.zip");
     let mut w = zip::ZipWriter::new(fs::File::create(&archive).unwrap());
     use std::io::Write;
-    w.start_file("a.txt", zip::write::FileOptions::default()).unwrap();
+    w.start_file("a.txt", zip::write::SimpleFileOptions::default()).unwrap();
     w.write_all(b"hello").unwrap();
     w.finish().unwrap();
 
